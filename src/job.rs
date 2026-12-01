@@ -47,6 +47,8 @@ pub struct Settings {
     pub colour_align: Option<(i32, i32)>,
     /// 0..=100: softens bright outlines from camera sharpening.
     pub dehalo: u32,
+    /// 0..=100: lifts shadows and middle tones before enlarging.
+    pub brighten: u32,
 }
 
 impl Default for Settings {
@@ -78,6 +80,7 @@ impl Default for Settings {
             colour_shift: None,
             colour_align: None,
             dehalo: 0,
+            brighten: 0,
         }
     }
 }
@@ -223,6 +226,7 @@ impl Settings {
         self.crop = s.crop;
         self.colour_align = s.colour_align;
         self.dehalo = s.dehalo;
+        self.brighten = s.brighten;
     }
 
     /// Arguments that analyse the input and print suggestions.
@@ -379,6 +383,9 @@ impl Settings {
             }
             if self.dehalo > 0 {
                 a.extend(["--dehalo".into(), self.dehalo.to_string()]);
+            }
+            if self.brighten > 0 {
+                a.extend(["--brighten".into(), self.brighten.to_string()]);
             }
             if let Some(g) = self.grain {
                 a.extend(["--grain".into(), g.to_string()]);
@@ -752,6 +759,7 @@ mod tests {
             crop: Some([10, 6, 0, 0]),
             colour_align: Some((2, 3)),
             dehalo: 40,
+            brighten: 25,
         };
         s.apply(&sug, Some("/m/up.onnx".into()), Some("/m/dn.onnx".into()));
         let a = s.args();
@@ -761,6 +769,7 @@ mod tests {
         assert_eq!(at(&a, "--grain").as_deref(), Some("0"));
         assert_eq!(at(&a, "--crf").as_deref(), Some("18"));
         assert_eq!(at(&a, "--crop").as_deref(), Some("10:6:0:0"));
+        assert_eq!(at(&a, "--brighten").as_deref(), Some("25"));
         assert_eq!(at(&a, "--colour-align").as_deref(), Some("2:3"));
         assert_eq!(at(&a, "--dehalo").as_deref(), Some("40"));
         s.colour_shift = Some((-4, 2));

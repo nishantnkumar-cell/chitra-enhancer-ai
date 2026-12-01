@@ -75,6 +75,14 @@ records colour a few lines below the picture, which fringes coloured edges.
 `--analyze` measures both and suggests them only when it can tell: colour is
 moved only if most places agree.
 
+### Dark footage
+
+`--brighten 0..100` lifts the shadows and middle tones before the picture is
+enlarged, after noise removal (so the noise is not lifted too). Black stays
+black and white stays white, so nothing is blown out. About 20-40 suits dim
+indoor tape; 100 doubles the brightness of a 25% grey. `--analyze` suggests a
+value only for clearly dark footage that is not already blown out. Off by default.
+
 ## DVDs
 
 `-i` also takes a DVD: an `.iso` image, a drive, or a folder holding `VIDEO_TS`.

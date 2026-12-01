@@ -73,6 +73,11 @@ struct Args {
     /// About 40 suits typical camcorder tape; higher also softens detail.
     #[arg(long, default_value_t = 0)]
     dehalo: u32,
+    /// Brighten dark footage before enlarging: lifts shadows and middle tones,
+    /// 0..100, without moving black or blowing out white. About 20-40 suits
+    /// dim indoor tape. --analyze suggests a value for dark videos.
+    #[arg(long, default_value_t = 0)]
+    brighten: u32,
     /// DVD only: show the titles on the disc.
     #[arg(long)]
     list_titles: bool,
@@ -957,6 +962,7 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
         colour_shift: a.colour_shift.map(|s| (s.0, s.1)),
         colour_align: a.colour_align.map(|s| (s.0, s.1)),
         dehalo: a.dehalo,
+        brighten: a.brighten,
     };
     o.check_picture(&info)?;
     let mut engine: Box<dyn Engine> = match &a.model {

@@ -122,6 +122,9 @@ pub struct Options {
     /// How strongly to soften the bright outlines left by a camera's edge
     /// sharpening, 0 (off) to 100.
     pub dehalo: u32,
+    /// How much to brighten the picture by lifting the shadows and middle
+    /// tones, 0 (off) to 100. Black and white stay where they are.
+    pub brighten: u32,
     /// For tests: stop (as if by Ctrl-C) after this many chunks of this run.
     pub stop_after_chunks: Option<usize>,
 }
@@ -211,6 +214,9 @@ impl Options {
         if self.dehalo > 100 {
             bail!("--dehalo must be 0 to 100");
         }
+        if self.brighten > 100 {
+            bail!("--brighten must be 0 to 100");
+        }
         Ok(())
     }
 
@@ -257,8 +263,12 @@ impl Options {
         // The tape repairs work on separate brightness and colour planes.
         let align = self.colour_align.filter(|&a| a != (0, 0));
         let tint = self.colour_shift.filter(|&t| t != (0, 0));
-        if align.is_some() || tint.is_some() || self.dehalo > 0 {
+        if align.is_some() || tint.is_some() || self.dehalo > 0 || self.brighten > 0 {
             f.push("format=yuv444p".into());
+        }
+        // After denoising, so the noise is not lifted along with the shadows.
+        if self.brighten > 0 {
+            f.push(brighten_filter(self.brighten));
         }
         if let Some((u, v)) = align {
             f.push(format!("chromashift=cbv={}:crv={}", -u, -v));
@@ -346,7 +356,7 @@ impl Options {
         temporal: Option<&dyn Temporal>,
     ) -> String {
         format!(
-            "v4|{}|{:?}|{:?}|{}|{:?}|{:?}|{:?}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{}",
+            "v4|{}|{:?}|{:?}|{}|{:?}|{:?}|{:?}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{}|{}",
             self.input.display(),
             self.denoise,
             self.deinterlace,
@@ -362,6 +372,7 @@ impl Options {
             self.colour_shift,
             self.colour_align,
             self.dehalo,
+            self.brighten,
         )
     }
 }
@@ -705,6 +716,14 @@ fn check_output_size(o: &Options, info: &VideoInfo, scale: usize) -> Result<()> 
     Ok(())
 }
 
+/// Lifts the shadows and middle tones of the brightness with a gamma curve
+/// over video range (16..235): black stays black and white stays white, so
+/// nothing is blown out. Strength 100 is gamma 2 (middle grey 25% -> 50%).
+fn brighten_filter(strength: u32) -> String {
+    let exponent = 100.0 / (100.0 + f64::from(strength));
+    format!("lutyuv=y=if(between(val\\,16\\,235)\\,16+219*pow((val-16)/219\\,{exponent:.4})\\,val)")
+}
+
 /// Sideways smoothing of the brightness that cancels a camera's edge
 /// sharpening: nine taps that taper off, blended in by `strength` (1..=100).
 /// The tap shape was fitted to the edge response measured on real tape (an
@@ -802,6 +821,7 @@ pub fn preview(
     plain.colour_shift = None;
     plain.colour_align = None;
     plain.dehalo = 0;
+    plain.brighten = 0;
     let compare = o.output.with_extension("compare.png");
     let graph = format!(
         "[0:v]{},scale={ow}:{oh}:flags=neighbor,setsar=1[a];[1:v]scale={ow}:{oh},setsar=1[b];[a][b]hstack",
@@ -997,6 +1017,7 @@ mod tests {
             colour_shift: None,
             colour_align: None,
             dehalo: 0,
+            brighten: 0,
         }
     }
 
@@ -1089,6 +1110,24 @@ mod tests {
             "nothing to repair"
         );
         o.dehalo = 101;
+        assert!(o.check_picture(&dv()).is_err());
+    }
+
+    #[test]
+    fn brightening_lifts_shadows_after_denoising_and_keeps_black_and_white() {
+        let mut o = opts();
+        assert!(
+            !o.decode_filters(&dv()).contains("lutyuv"),
+            "off by default"
+        );
+        o.brighten = 30;
+        let f = o.decode_filters(&dv());
+        assert!(
+            f.contains("hqdn3d=4:3:8:6,format=yuv444p,lutyuv=y=if(between(val\\,16\\,235)"),
+            "{f}"
+        );
+        assert!(f.contains("pow((val-16)/219\\,0.7692)"), "{f}");
+        o.brighten = 101;
         assert!(o.check_picture(&dv()).is_err());
     }
 

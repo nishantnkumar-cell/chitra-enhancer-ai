@@ -840,6 +840,13 @@ impl eframe::App for App {
                             .on_hover_text(
                                 "Reduces the bright rims a camera's sharpening leaves. About 40 suits tape; 0 is off.",
                             );
+                            ui.add(
+                                egui::Slider::new(&mut self.s.brighten, 0..=100)
+                                    .text("Brighten dark footage"),
+                            )
+                            .on_hover_text(
+                                "Lifts shadows and middle tones before enlarging; black and white stay put. About 20-40 suits dim tape; 0 is off.",
+                            );
                             let mut line_up = self.s.colour_align.is_some();
                             ui.checkbox(&mut line_up, "Line up colour with the picture");
                             if line_up {
