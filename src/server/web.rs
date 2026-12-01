@@ -325,12 +325,15 @@ async fn clip(State(app): Shared, Query(wanted): Query<Settings>, mut body: Body
         )
         .await;
     };
-    app.clips.tidy(std::time::Instant::now());
+    work::delete_later(app.clips.tidy(std::time::Instant::now()));
     let Ok(id) = guard::random_hex::<16>() else {
         return refuse(StatusCode::INTERNAL_SERVER_ERROR, "no job number");
     };
     let folder = app.config.data.join(&id);
-    if tokio::fs::create_dir(&folder).await.is_err() {
+    let mut make = tokio::fs::DirBuilder::new();
+    #[cfg(unix)]
+    make.mode(0o700);
+    if make.create(&folder).await.is_err() {
         return refuse(
             StatusCode::INTERNAL_SERVER_ERROR,
             "the upload could not be saved",
@@ -352,7 +355,7 @@ async fn clip(State(app): Shared, Query(wanted): Query<Settings>, mut body: Body
         model,
     });
     if let Err(r) = queued(&app, work) {
-        app.clips.discard(&id);
+        work::delete_later(app.clips.discard(&id).into_iter().collect());
         return *r;
     }
     cleanup.keep();
@@ -371,7 +374,7 @@ impl Drop for Cleanup {
     fn drop(&mut self) {
         // Also when the sender goes away in the middle of an upload.
         if let Some(folder) = self.0.take() {
-            let _ = std::fs::remove_dir_all(folder);
+            work::delete_later(vec![folder]);
         }
     }
 }
@@ -383,14 +386,15 @@ async fn status(State(app): Shared, Path(id): Path<String>) -> Response {
     }
 }
 
+/// Removes a finished job, or stops one that is waiting or running.
 async fn forget(State(app): Shared, Path(id): Path<String>) -> Response {
-    if app.clips.remove(&id) {
-        StatusCode::NO_CONTENT.into_response()
-    } else {
-        refuse(
-            StatusCode::NOT_FOUND,
-            "there is no finished job with that number",
-        )
+    match app.clips.remove(&id) {
+        work::Removal::Gone(folder) => {
+            work::delete_later(vec![folder]);
+            StatusCode::NO_CONTENT.into_response()
+        }
+        work::Removal::Stopping => StatusCode::ACCEPTED.into_response(),
+        work::Removal::Unknown => refuse(StatusCode::NOT_FOUND, "there is no such job"),
     }
 }
 

@@ -599,17 +599,35 @@ fn offer_list(
 
 /// Opens a file with the system's default program.
 fn open_file(p: &Path) {
-    let (prog, args): (&str, Vec<&std::ffi::OsStr>) = if cfg!(windows) {
-        (
-            "cmd",
-            vec!["/C".as_ref(), "start".as_ref(), "".as_ref(), p.as_os_str()],
-        )
-    } else if cfg!(target_os = "macos") {
-        ("open", vec![p.as_os_str()])
-    } else {
-        ("xdg-open", vec![p.as_os_str()])
-    };
-    let _ = Command::new(prog).args(args).spawn();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // `start` is part of cmd, which reads `&`, `|`, `<` and `>` in its
+        // command line as more commands, and Rust quotes an argument only when
+        // it holds a space. So the path is always put in double quotes, which
+        // a Windows file name cannot contain and inside which cmd takes those
+        // signs literally.
+        let _ = Command::new("cmd")
+            .raw_arg(format!("/D /C start \"\" {}", cmd_quoted(p)))
+            .creation_flags(0x0800_0000) // no console window
+            .spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let prog = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        let _ = Command::new(prog).arg(p).spawn();
+    }
+}
+
+/// `p` in double quotes for cmd. Windows file names cannot hold `"`; one that
+/// somehow does is dropped rather than let it end the quotes.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn cmd_quoted(p: &Path) -> String {
+    format!("\"{}\"", p.to_string_lossy().replace('"', ""))
 }
 
 fn setup_style(ctx: &egui::Context) {
@@ -1177,4 +1195,18 @@ fn main() -> eframe::Result {
             Ok(Box::new(App::new()))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signs_cmd_would_obey_stay_inside_the_quotes() {
+        assert_eq!(
+            cmd_quoted(Path::new(r"C:\v\a&calc&.mp4")),
+            r#""C:\v\a&calc&.mp4""#
+        );
+        assert_eq!(cmd_quoted(Path::new(r#"x" & calc"#)), r#""x & calc""#);
+    }
 }

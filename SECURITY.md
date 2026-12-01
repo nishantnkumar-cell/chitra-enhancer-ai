@@ -32,8 +32,12 @@ files you ask for. It treats these as **untrusted** and bounds them:
   addresses; every request needs a key (at least 24 characters, compared in
   constant time). Uploads are limited in size and number, recognised by their
   first bytes (play lists and scripts that could make ffmpeg read other files
-  are refused), stored under names the service chooses, and removed once dealt
-  with. Error answers do not name folders. Anyone with the key can use the
+  are refused), stored under names the service chooses in a folder only the
+  service's own user can read (on Linux and macOS it refuses a folder another
+  user owns), and removed once dealt with. A clip's frames, enlarged, may add
+  up to no more than a minute of 4K at 60 frames a second, and a clip can be
+  stopped while it waits or runs. The Windows installer refuses or takes over
+  a settings folder that someone else made beforehand. Error answers do not name folders. Anyone with the key can use the
   computer's processor and graphics card and, as with any file you open,
   exercises the picture and video decoders: share it only with your own devices.
   The Windows installer runs it as an unprivileged service account.

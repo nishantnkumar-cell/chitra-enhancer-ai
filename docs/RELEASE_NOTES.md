@@ -15,6 +15,9 @@ Nothing is uploaded.
 - A window and a command line.
 - Send pictures and short clips from your other devices over Tailscale; on
   Windows it can run as a service.
+- Sound stays in step with the picture: chunks hold whole frames (NTSC video
+  no longer gains a frame at each join) and variable-frame-rate clips from
+  phones come out at their real length.
 
 ### Before you start
 
