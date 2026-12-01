@@ -126,7 +126,7 @@ fn u16_bytes(p: &Plane, be: bool) -> Vec<u8> {
     out.par_chunks_mut(1 << 16)
         .zip(p.data.par_chunks(1 << 15))
         .for_each(|(o, i)| {
-            for (o, &v) in o.chunks_exact_mut(2).zip(i) {
+            for (o, &v) in o.as_chunks_mut::<2>().0.iter_mut().zip(i) {
                 let v = sample(v);
                 o.copy_from_slice(&if be { v.to_be_bytes() } else { v.to_ne_bytes() });
             }
