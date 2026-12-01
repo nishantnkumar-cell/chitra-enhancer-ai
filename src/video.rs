@@ -247,11 +247,6 @@ impl Options {
             };
             f.push(format!("bwdif=mode={mode}:parity=auto:deint=all"));
         }
-        // Exactly the rate the encoder is told: a variable-rate source (phones,
-        // screen recordings) would otherwise come out at another length than
-        // its sound.
-        let (fn_, fd) = self.out_fps(info);
-        f.push(format!("fps={fn_}/{fd}"));
         let cut = self.cropped(info);
         if let Some([l, _, t, _]) = self.crop {
             f.push(format!("crop={}:{}:{l}:{t}", cut.width, cut.height));
@@ -577,6 +572,11 @@ fn run_chunk(
         .arg("-i")
         .arg(&o.input)
         .args(["-an", "-sn", "-vf", &o.decode_filters(info)])
+        // Frames at exactly the rate the encoder is told: ffmpeg would
+        // otherwise pick the stream's nominal rate, and a variable-rate source
+        // (phones, screen recordings) would come out at another length than
+        // its sound.
+        .args(["-fps_mode", "cfr", "-r", &format!("{fn_}/{fd}")])
         .args(match span {
             Span::Frames(n) => vec!["-frames:v".to_string(), n.to_string()],
             Span::Seconds(_) | Span::ToEnd => Vec::new(),
@@ -1061,7 +1061,7 @@ mod tests {
         let f = opts().decode_filters(&dv());
         assert_eq!(
             f,
-            "bwdif=mode=send_frame:parity=auto:deint=all,fps=30000/1001,hqdn3d=4:3:8:6,\
+            "bwdif=mode=send_frame:parity=auto:deint=all,hqdn3d=4:3:8:6,\
              scale=640:480:flags=lanczos,setsar=1,format=rgb24"
         );
     }
@@ -1148,7 +1148,7 @@ mod tests {
         o.double_rate = true;
         assert!(
             o.decode_filters(&dv())
-                .starts_with("bwdif=mode=send_field:parity=auto:deint=all,fps=60000/1001,")
+                .starts_with("bwdif=mode=send_field:parity=auto:deint=all,")
         );
         assert_eq!(o.out_fps(&dv()), (60000, 1001));
         o.deinterlace = Deinterlace::Off;
@@ -1160,7 +1160,7 @@ mod tests {
         // Odd sides are cropped to even for the encoder.
         assert_eq!(
             o.decode_filters(&v),
-            "fps=30000/1001,crop=160:98:0:0,setsar=1,format=rgb24"
+            "crop=160:98:0:0,setsar=1,format=rgb24"
         );
         assert_eq!(o.out_fps(&v), (30000, 1001));
         assert_eq!(o.frame_size(&v), (160, 98));
