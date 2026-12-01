@@ -331,8 +331,11 @@ async fn clip(State(app): Shared, Query(wanted): Query<Settings>, mut body: Body
     };
     let folder = app.config.data.join(&id);
     let mut make = tokio::fs::DirBuilder::new();
+    // Only this user may look in (other systems keep the parent's access).
     #[cfg(unix)]
-    make.mode(0o700);
+    let make = make.mode(0o700);
+    #[cfg(not(unix))]
+    let make = &mut make;
     if make.create(&folder).await.is_err() {
         return refuse(
             StatusCode::INTERNAL_SERVER_ERROR,
