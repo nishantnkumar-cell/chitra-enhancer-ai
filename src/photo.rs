@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
+use rayon::prelude::*;
 
 use crate::engine::Engine;
 use crate::tiler::Plane;
@@ -114,15 +115,23 @@ pub fn decode_with_limit(bytes: &[u8], max_pixels: u64) -> Result<Photo> {
     })
 }
 
-fn to_u16(p: &Plane) -> Vec<u16> {
-    p.data
-        .iter()
-        .map(|&v| (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16)
-        .collect()
+fn sample(v: f32) -> u16 {
+    (v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16
 }
 
-fn ne_bytes(v: &[u16]) -> Vec<u8> {
-    v.iter().flat_map(|x| x.to_ne_bytes()).collect()
+/// The picture as 16-bit samples, written straight into bytes (one copy of the
+/// picture rather than two): `be` for PNG, else this computer's order.
+fn u16_bytes(p: &Plane, be: bool) -> Vec<u8> {
+    let mut out = vec![0u8; p.data.len() * 2];
+    out.par_chunks_mut(1 << 16)
+        .zip(p.data.par_chunks(1 << 15))
+        .for_each(|(o, i)| {
+            for (o, &v) in o.as_chunks_mut::<2>().0.iter_mut().zip(i) {
+                let v = sample(v);
+                o.copy_from_slice(&if be { v.to_be_bytes() } else { v.to_ne_bytes() });
+            }
+        });
+    out
 }
 
 pub fn write_jxl(p: &Plane, photo: &Photo, distance: f32, out: &Path) -> Result<()> {
@@ -138,7 +147,7 @@ pub fn write_jxl(p: &Plane, photo: &Photo, distance: f32, out: &Path) -> Result<
         .with_effort(5)
         .encode_request(p.w as u32, p.h as u32, PixelLayout::Rgb16)
         .with_metadata(&meta)
-        .encode(&ne_bytes(&to_u16(p)))
+        .encode(&u16_bytes(p, false))
         .map_err(|e| anyhow::anyhow!("JPEG XL encoder: {e:?}"))?;
     std::fs::write(out, bytes).with_context(|| format!("cannot write {}", out.display()))
 }
@@ -153,8 +162,7 @@ pub fn write_png(p: &Plane, photo: &Photo, out: &Path) -> Result<()> {
     info.exif_metadata = photo.exif.as_deref().map(std::borrow::Cow::Borrowed);
     let mut w = png::Encoder::with_info(BufWriter::new(file), info)?.write_header()?;
     // PNG samples are big-endian.
-    let data: Vec<u8> = to_u16(p).iter().flat_map(|v| v.to_be_bytes()).collect();
-    w.write_image_data(&data)?;
+    w.write_image_data(&u16_bytes(p, true))?;
     w.finish()?;
     Ok(())
 }
@@ -170,7 +178,7 @@ pub fn run(o: &Options, bytes: &[u8], engine: &mut dyn Engine) -> Result<Summary
     if ext != "jxl" && ext != "png" {
         bail!("the output must end in .jxl or .png (16-bit)");
     }
-    let photo = decode(bytes)?;
+    let mut photo = decode(bytes)?;
     if photo.had_alpha {
         eprintln!("Note: transparency is not kept; the photo is written without it.");
     }
@@ -182,6 +190,9 @@ pub fn run(o: &Options, bytes: &[u8], engine: &mut dyn Engine) -> Result<Summary
         );
     }
     let big = engine.process_plane(&photo.plane)?;
+    // The original picture is not needed while the result is written.
+    let (in_w, in_h) = (photo.plane.w, photo.plane.h);
+    photo.plane.data = Vec::new();
     // Write beside the target first, so a failure never leaves half a file.
     let tmp = o.output.with_extension(format!("{ext}.part"));
     let wrote = if ext == "jxl" {
@@ -195,7 +206,7 @@ pub fn run(o: &Options, bytes: &[u8], engine: &mut dyn Engine) -> Result<Summary
     }
     std::fs::rename(&tmp, &o.output)?;
     Ok(Summary {
-        in_size: (photo.plane.w as u32, photo.plane.h as u32),
+        in_size: (in_w as u32, in_h as u32),
         out_size: (big.w as u32, big.h as u32),
         bytes: std::fs::metadata(&o.output)?.len(),
     })

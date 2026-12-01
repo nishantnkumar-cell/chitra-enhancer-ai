@@ -56,12 +56,35 @@ $address = (& $tailscale ip -4 | Select-Object -First 1).Trim()
 if ($address -notmatch '^100\.') { throw "Tailscale has no address; sign in to it first." }
 
 # Stop an earlier installation before replacing its files.
-if (Get-Service $name -ErrorAction SilentlyContinue) {
+$installed = [bool](Get-Service $name -ErrorAction SilentlyContinue)
+if ($installed) {
   Stop-Service $name -Force -ErrorAction SilentlyContinue
   (Get-Service $name).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(60))
 }
 
-New-Item -ItemType Directory -Force $target, $state, "$state\models", "$state\jobs" | Out-Null
+function Invoke-Acl { & "$env:SystemRoot\System32\icacls.exe" @args | Out-Null; if ($LASTEXITCODE -ne 0) { throw "icacls failed on $($args[0])" } }
+
+# Settings, key and work files: administrators, Windows and the service only.
+# Anyone may create folders in ProgramData, so a folder that someone else made
+# before this ran is refused, links out of it are refused, and it is locked
+# before anything is written into it: Administrators own everything in it and
+# every entry someone added is dropped. (Set by well-known identifiers, so this
+# works in every language.)
+if (Test-Path $state) {
+  $owner = (Get-Acl $state).GetOwner([Security.Principal.SecurityIdentifier]).Value
+  if ($owner -notin "S-1-5-32-544", "S-1-5-18") {
+    throw "$state was not made by an administrator (owner $owner); delete it and run this again."
+  }
+}
+New-Item -ItemType Directory -Force $state | Out-Null
+$links = @(Get-Item $state -Force) + @(Get-ChildItem $state -Recurse -Force -ErrorAction SilentlyContinue) |
+  Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }
+if ($links) { throw "$state holds links to other places ($($links[0].FullName)); remove them and run this again." }
+Invoke-Acl $state /setowner "*S-1-5-32-544" /T
+Invoke-Acl $state /reset /T
+Invoke-Acl $state /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F"
+
+New-Item -ItemType Directory -Force $target, "$state\models", "$state\jobs" | Out-Null
 Copy-Item (Join-Path $Program "chitra-enhance.exe"), (Join-Path $Program "ffmpeg.exe"), (Join-Path $Program "ffprobe.exe") $target -Force
 Copy-Item (Join-Path $Program "*.dll") $target -Force
 foreach ($extra in "LICENSE", "THIRD_PARTY_LICENCES.txt", "MODEL_LICENCES.md", "USER_GUIDE.md") {
@@ -70,9 +93,10 @@ foreach ($extra in "LICENSE", "THIRD_PARTY_LICENCES.txt", "MODEL_LICENCES.md", "
 Copy-Item (Join-Path $Models "*.onnx") "$state\models" -Force
 $exe = Join-Path $target "chitra-enhance.exe"
 
-# Keep the key (and the picture model) of an earlier installation.
+# Keep the key (and the picture model) of an earlier installation; a settings
+# file without an installed service is not trusted.
 $key = $null
-if (Test-Path $config) {
+if ($installed -and (Test-Path $config)) {
   $before = Get-Content $config -Raw | ConvertFrom-Json
   $key = $before.key
   if (-not $PSBoundParameters.ContainsKey("PhotoModel")) { $PhotoModel = $before.photo_model }
@@ -89,10 +113,9 @@ Invoke-Sc failure $name "reset=" "86400" "actions=" "restart/5000/restart/30000/
 Invoke-Sc failureflag $name 1
 Invoke-Sc description $name "Enhances pictures and short clips for your own computers over Tailscale."
 
-# Settings, key and work files: administrators, Windows and the service only.
-# (Set by well-known identifiers, so this works in every language.)
-function Invoke-Acl { & "$env:SystemRoot\System32\icacls.exe" @args | Out-Null; if ($LASTEXITCODE -ne 0) { throw "icacls failed on $($args[0])" } }
-Invoke-Acl $state /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "${account}:(OI)(CI)RX"
+# The service reads the settings and models, and may change only its work
+# files and log.
+Invoke-Acl $state /grant:r "${account}:(OI)(CI)RX"
 Invoke-Acl "$state\jobs" /grant:r "${account}:(OI)(CI)M"
 if (-not (Test-Path "$state\service.log")) { New-Item -ItemType File "$state\service.log" | Out-Null }
 Invoke-Acl "$state\service.log" /grant:r "${account}:M"
