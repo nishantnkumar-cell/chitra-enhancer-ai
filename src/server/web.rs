@@ -347,8 +347,15 @@ async fn clip(State(app): Shared, Query(wanted): Query<Settings>, mut body: Body
     let limit = app.config.max_clip_mb as u64 * 1024 * 1024;
     let input = match tokio::time::timeout(UPLOAD_TIME, receive(&mut body, &folder, limit)).await {
         Ok(Ok(p)) => p,
-        Ok(Err((status, message))) => return refuse_upload(body, status, message).await,
-        Err(_) => return refuse(StatusCode::REQUEST_TIMEOUT, "the upload took too long"),
+        Ok(Err((status, message))) => {
+            let refused = refuse_upload(body, status, message).await;
+            cleanup.now().await;
+            return refused;
+        }
+        Err(_) => {
+            cleanup.now().await;
+            return refuse(StatusCode::REQUEST_TIMEOUT, "the upload took too long");
+        }
     };
     app.clips.add(&id, folder);
     let work = Work::Clip(ClipRequest {
@@ -358,7 +365,8 @@ async fn clip(State(app): Shared, Query(wanted): Query<Settings>, mut body: Body
         model,
     });
     if let Err(r) = queued(&app, work) {
-        work::delete_later(app.clips.discard(&id).into_iter().collect());
+        app.clips.discard(&id);
+        cleanup.now().await;
         return *r;
     }
     cleanup.keep();
@@ -368,6 +376,13 @@ async fn clip(State(app): Shared, Query(wanted): Query<Settings>, mut body: Body
 struct Cleanup(Option<PathBuf>);
 
 impl Cleanup {
+    /// Removes the folder before the answer goes out, off the request threads.
+    async fn now(mut self) {
+        if let Some(folder) = self.0.take() {
+            work::delete_now(folder).await;
+        }
+    }
+
     fn keep(mut self) {
         self.0 = None;
     }
@@ -393,7 +408,7 @@ async fn status(State(app): Shared, Path(id): Path<String>) -> Response {
 async fn forget(State(app): Shared, Path(id): Path<String>) -> Response {
     match app.clips.remove(&id) {
         work::Removal::Gone(folder) => {
-            work::delete_later(vec![folder]);
+            work::delete_now(folder).await;
             StatusCode::NO_CONTENT.into_response()
         }
         work::Removal::Stopping => StatusCode::ACCEPTED.into_response(),

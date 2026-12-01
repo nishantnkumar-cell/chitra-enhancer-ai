@@ -73,7 +73,14 @@ pub enum Removal {
     Unknown,
 }
 
-/// Deletes job folders, away from the threads that answer requests.
+/// Deletes a job folder off the threads that answer requests, and waits for it,
+/// so that it is gone when the sender hears so.
+pub async fn delete_now(folder: PathBuf) {
+    let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(folder)).await;
+}
+
+/// Deletes job folders, away from the threads that answer requests, without
+/// waiting.
 pub fn delete_later(folders: Vec<PathBuf>) {
     if folders.is_empty() {
         return;
