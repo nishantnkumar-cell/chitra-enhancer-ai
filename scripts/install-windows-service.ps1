@@ -29,7 +29,7 @@
 param(
   [string]$Program = $PSScriptRoot,
   [Parameter(Mandatory = $true)][string]$Models,
-  [string]$Model = "realesr-general-x4v3_fp16",
+  [string]$Model = "4xNomos8k_span_otf_weak_fp16_opset17",
   [AllowEmptyString()][string]$PhotoModel,
   [ValidateRange(1024, 65535)][int]$Port = 8765
 )

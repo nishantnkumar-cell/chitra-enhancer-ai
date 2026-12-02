@@ -73,6 +73,16 @@ struct Args {
     /// About 40 suits typical camcorder tape; higher also softens detail.
     #[arg(long, default_value_t = 0)]
     dehalo: u32,
+    /// Brighten dark footage before enlarging: lifts shadows and middle tones,
+    /// 0..100, without moving black or blowing out white. About 20-40 suits
+    /// dim indoor tape. --analyze suggests a value for dark videos.
+    #[arg(long, default_value_t = 0)]
+    brighten: u32,
+    /// Sharpen the enlarged picture, 0..100 (contrast-adaptive, brightness
+    /// only, before grain is added). About 20 crisps up a soft AI upscale;
+    /// much higher also sharpens leftover noise.
+    #[arg(long, default_value_t = 0)]
+    sharpen: u32,
     /// DVD only: show the titles on the disc.
     #[arg(long)]
     list_titles: bool,
@@ -227,7 +237,7 @@ fn models_command(args: &[String]) -> Result<()> {
                     "not installed"
                 };
                 println!(
-                    "  {:34} {:>5.1} MB  {state}  - {}",
+                    "  {:42} {:>5.1} MB  {state}  - {}",
                     m.file,
                     m.bytes as f64 / 1e6,
                     m.what
@@ -369,7 +379,7 @@ fn installed_models() -> (Option<PathBuf>, Option<PathBuf>) {
     // The CPU build of a model is the faster one without a GPU.
     let fp16 = chitra_enhance::models::likely_gpu();
     (
-        job::find_model(&dir, "realesr", fp16),
+        job::find_upscaler(&dir, fp16),
         job::find_model(&dir, "fastdvdnet", fp16),
     )
 }
@@ -957,6 +967,8 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
         colour_shift: a.colour_shift.map(|s| (s.0, s.1)),
         colour_align: a.colour_align.map(|s| (s.0, s.1)),
         dehalo: a.dehalo,
+        brighten: a.brighten,
+        sharpen: a.sharpen,
     };
     o.check_picture(&info)?;
     let mut engine: Box<dyn Engine> = match &a.model {

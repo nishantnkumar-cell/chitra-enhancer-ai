@@ -122,6 +122,12 @@ pub struct Options {
     /// How strongly to soften the bright outlines left by a camera's edge
     /// sharpening, 0 (off) to 100.
     pub dehalo: u32,
+    /// How much to brighten the picture by lifting the shadows and middle
+    /// tones, 0 (off) to 100. Black and white stay where they are.
+    pub brighten: u32,
+    /// How much to sharpen the enlarged picture (contrast-adaptive, on the
+    /// brightness only), 0 (off) to 100.
+    pub sharpen: u32,
     /// For tests: stop (as if by Ctrl-C) after this many chunks of this run.
     pub stop_after_chunks: Option<usize>,
 }
@@ -211,6 +217,12 @@ impl Options {
         if self.dehalo > 100 {
             bail!("--dehalo must be 0 to 100");
         }
+        if self.brighten > 100 {
+            bail!("--brighten must be 0 to 100");
+        }
+        if self.sharpen > 100 {
+            bail!("--sharpen must be 0 to 100");
+        }
         Ok(())
     }
 
@@ -257,8 +269,12 @@ impl Options {
         // The tape repairs work on separate brightness and colour planes.
         let align = self.colour_align.filter(|&a| a != (0, 0));
         let tint = self.colour_shift.filter(|&t| t != (0, 0));
-        if align.is_some() || tint.is_some() || self.dehalo > 0 {
+        if align.is_some() || tint.is_some() || self.dehalo > 0 || self.brighten > 0 {
             f.push("format=yuv444p".into());
+        }
+        // After denoising, so the noise is not lifted along with the shadows.
+        if self.brighten > 0 {
+            f.push(brighten_filter(self.brighten));
         }
         if let Some((u, v)) = align {
             f.push(format!("chromashift=cbv={}:crv={}", -u, -v));
@@ -284,12 +300,24 @@ impl Options {
         f.join(",")
     }
 
-    /// ffmpeg arguments that add fine temporal grain to the finished frames.
-    fn grain_filter(&self) -> Vec<String> {
-        if self.grain == 0 {
-            return Vec::new();
+    /// ffmpeg arguments for the finished, enlarged frames: sharpening (on
+    /// the brightness only, so colour noise is left alone), then fine
+    /// temporal grain, which must not be sharpened.
+    fn encode_filters(&self) -> Vec<String> {
+        let mut f = Vec::new();
+        if self.sharpen > 0 {
+            f.push(format!(
+                "format=yuv444p,cas=strength={:.2}:planes=1",
+                f64::from(self.sharpen) / 100.0
+            ));
         }
-        vec!["-vf".into(), format!("noise=alls={}:allf=t+u", self.grain)]
+        if self.grain > 0 {
+            f.push(format!("noise=alls={}:allf=t+u", self.grain));
+        }
+        if f.is_empty() {
+            return f;
+        }
+        vec!["-vf".into(), f.join(",")]
     }
 
     fn codec_args(&self) -> Vec<String> {
@@ -346,7 +374,7 @@ impl Options {
         temporal: Option<&dyn Temporal>,
     ) -> String {
         format!(
-            "v4|{}|{:?}|{:?}|{}|{:?}|{:?}|{:?}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{}",
+            "v4|{}|{:?}|{:?}|{}|{:?}|{:?}|{:?}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{}",
             self.input.display(),
             self.denoise,
             self.deinterlace,
@@ -362,6 +390,8 @@ impl Options {
             self.colour_shift,
             self.colour_align,
             self.dehalo,
+            self.brighten,
+            self.sharpen,
         )
     }
 }
@@ -563,7 +593,7 @@ fn run_chunk(
             "-i",
             "-",
         ])
-        .args(o.grain_filter())
+        .args(o.encode_filters())
         .args(o.codec_args())
         .args(["-an", "-f", "matroska"])
         .arg(part)
@@ -705,6 +735,14 @@ fn check_output_size(o: &Options, info: &VideoInfo, scale: usize) -> Result<()> 
     Ok(())
 }
 
+/// Lifts the shadows and middle tones of the brightness with a gamma curve
+/// over video range (16..235): black stays black and white stays white, so
+/// nothing is blown out. Strength 100 is gamma 2 (middle grey 25% -> 50%).
+fn brighten_filter(strength: u32) -> String {
+    let exponent = 100.0 / (100.0 + f64::from(strength));
+    format!("lutyuv=y=if(between(val\\,16\\,235)\\,16+219*pow((val-16)/219\\,{exponent:.4})\\,val)")
+}
+
 /// Sideways smoothing of the brightness that cancels a camera's edge
 /// sharpening: nine taps that taper off, blended in by `strength` (1..=100).
 /// The tap shape was fitted to the edge response measured on real tape (an
@@ -802,6 +840,7 @@ pub fn preview(
     plain.colour_shift = None;
     plain.colour_align = None;
     plain.dehalo = 0;
+    plain.brighten = 0;
     let compare = o.output.with_extension("compare.png");
     let graph = format!(
         "[0:v]{},scale={ow}:{oh}:flags=neighbor,setsar=1[a];[1:v]scale={ow}:{oh},setsar=1[b];[a][b]hstack",
@@ -997,6 +1036,8 @@ mod tests {
             colour_shift: None,
             colour_align: None,
             dehalo: 0,
+            brighten: 0,
+            sharpen: 0,
         }
     }
 
@@ -1093,11 +1134,44 @@ mod tests {
     }
 
     #[test]
+    fn brightening_lifts_shadows_after_denoising_and_keeps_black_and_white() {
+        let mut o = opts();
+        assert!(
+            !o.decode_filters(&dv()).contains("lutyuv"),
+            "off by default"
+        );
+        o.brighten = 30;
+        let f = o.decode_filters(&dv());
+        assert!(
+            f.contains("hqdn3d=4:3:8:6,format=yuv444p,lutyuv=y=if(between(val\\,16\\,235)"),
+            "{f}"
+        );
+        assert!(f.contains("pow((val-16)/219\\,0.7692)"), "{f}");
+        o.brighten = 101;
+        assert!(o.check_picture(&dv()).is_err());
+    }
+
+    #[test]
     fn grain_is_added_only_when_asked() {
         let mut o = opts();
-        assert!(o.grain_filter().is_empty());
+        assert!(o.encode_filters().is_empty());
         o.grain = 4;
-        assert_eq!(o.grain_filter(), ["-vf", "noise=alls=4:allf=t+u"]);
+        assert_eq!(o.encode_filters(), ["-vf", "noise=alls=4:allf=t+u"]);
+        o.sharpen = 20;
+        assert_eq!(
+            o.encode_filters(),
+            [
+                "-vf",
+                "format=yuv444p,cas=strength=0.20:planes=1,noise=alls=4:allf=t+u"
+            ]
+        );
+        o.grain = 0;
+        assert_eq!(
+            o.encode_filters()[1],
+            "format=yuv444p,cas=strength=0.20:planes=1"
+        );
+        o.sharpen = 101;
+        assert!(o.check_picture(&dv()).is_err());
     }
 
     #[test]

@@ -47,6 +47,10 @@ pub struct Settings {
     pub colour_align: Option<(i32, i32)>,
     /// 0..=100: softens bright outlines from camera sharpening.
     pub dehalo: u32,
+    /// 0..=100: lifts shadows and middle tones before enlarging.
+    pub brighten: u32,
+    /// 0..=100: sharpens the enlarged picture.
+    pub sharpen: u32,
 }
 
 impl Default for Settings {
@@ -78,6 +82,8 @@ impl Default for Settings {
             colour_shift: None,
             colour_align: None,
             dehalo: 0,
+            brighten: 0,
+            sharpen: 0,
         }
     }
 }
@@ -223,6 +229,7 @@ impl Settings {
         self.crop = s.crop;
         self.colour_align = s.colour_align;
         self.dehalo = s.dehalo;
+        self.brighten = s.brighten;
     }
 
     /// Arguments that analyse the input and print suggestions.
@@ -380,6 +387,12 @@ impl Settings {
             if self.dehalo > 0 {
                 a.extend(["--dehalo".into(), self.dehalo.to_string()]);
             }
+            if self.brighten > 0 {
+                a.extend(["--brighten".into(), self.brighten.to_string()]);
+            }
+            if self.sharpen > 0 {
+                a.extend(["--sharpen".into(), self.sharpen.to_string()]);
+            }
             if let Some(g) = self.grain {
                 a.extend(["--grain".into(), g.to_string()]);
             }
@@ -461,6 +474,16 @@ pub fn models_dir() -> Option<PathBuf> {
 
 /// The first `.onnx` in `dir` whose name starts with `prefix`, preferring FP16
 /// on a GPU and FP32 on the CPU.
+/// The built-in upscaler: 4x Nomos8k SPAN (weak), which keeps faces natural on
+/// tape and DVD footage at the speed of Real-ESRGAN compact.
+pub const UPSCALER: &str = "4xNomos8k_span_otf_weak";
+
+/// The downloaded upscaler to use when none is named: the built-in one, or
+/// Real-ESRGAN compact from an earlier version.
+pub fn find_upscaler(dir: &Path, prefer_fp16: bool) -> Option<PathBuf> {
+    find_model(dir, UPSCALER, prefer_fp16).or_else(|| find_model(dir, "realesr", prefer_fp16))
+}
+
 pub fn find_model(dir: &Path, prefix: &str, prefer_fp16: bool) -> Option<PathBuf> {
     let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
         .ok()?
@@ -752,6 +775,7 @@ mod tests {
             crop: Some([10, 6, 0, 0]),
             colour_align: Some((2, 3)),
             dehalo: 40,
+            brighten: 25,
         };
         s.apply(&sug, Some("/m/up.onnx".into()), Some("/m/dn.onnx".into()));
         let a = s.args();
@@ -761,6 +785,7 @@ mod tests {
         assert_eq!(at(&a, "--grain").as_deref(), Some("0"));
         assert_eq!(at(&a, "--crf").as_deref(), Some("18"));
         assert_eq!(at(&a, "--crop").as_deref(), Some("10:6:0:0"));
+        assert_eq!(at(&a, "--brighten").as_deref(), Some("25"));
         assert_eq!(at(&a, "--colour-align").as_deref(), Some("2:3"));
         assert_eq!(at(&a, "--dehalo").as_deref(), Some("40"));
         s.colour_shift = Some((-4, 2));
@@ -830,5 +855,21 @@ mod tests {
         assert!(pick(true).ends_with("fastdvdnet_fp16.onnx"));
         assert!(pick(false).ends_with("fastdvdnet_fp32.onnx"));
         assert!(find_model(d.path(), "nothing", true).is_none());
+        // The built-in upscaler is preferred; Real-ESRGAN from an earlier
+        // version is still found.
+        assert!(find_upscaler(d.path(), true).is_none());
+        std::fs::write(d.path().join("realesr-general-x4v3_fp16.onnx"), b"x").unwrap();
+        assert!(
+            find_upscaler(d.path(), true)
+                .unwrap()
+                .ends_with("realesr-general-x4v3_fp16.onnx")
+        );
+        std::fs::write(d.path().join(format!("{UPSCALER}_fp16_opset17.onnx")), b"x").unwrap();
+        assert!(
+            find_upscaler(d.path(), true)
+                .unwrap()
+                .to_string_lossy()
+                .contains(UPSCALER)
+        );
     }
 }
