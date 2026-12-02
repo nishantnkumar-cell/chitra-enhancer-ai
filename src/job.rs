@@ -49,6 +49,8 @@ pub struct Settings {
     pub dehalo: u32,
     /// 0..=100: lifts shadows and middle tones before enlarging.
     pub brighten: u32,
+    /// 0..=100: sharpens the enlarged picture.
+    pub sharpen: u32,
 }
 
 impl Default for Settings {
@@ -81,6 +83,7 @@ impl Default for Settings {
             colour_align: None,
             dehalo: 0,
             brighten: 0,
+            sharpen: 0,
         }
     }
 }
@@ -386,6 +389,9 @@ impl Settings {
             }
             if self.brighten > 0 {
                 a.extend(["--brighten".into(), self.brighten.to_string()]);
+            }
+            if self.sharpen > 0 {
+                a.extend(["--sharpen".into(), self.sharpen.to_string()]);
             }
             if let Some(g) = self.grain {
                 a.extend(["--grain".into(), g.to_string()]);

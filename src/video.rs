@@ -125,6 +125,9 @@ pub struct Options {
     /// How much to brighten the picture by lifting the shadows and middle
     /// tones, 0 (off) to 100. Black and white stay where they are.
     pub brighten: u32,
+    /// How much to sharpen the enlarged picture (contrast-adaptive, on the
+    /// brightness only), 0 (off) to 100.
+    pub sharpen: u32,
     /// For tests: stop (as if by Ctrl-C) after this many chunks of this run.
     pub stop_after_chunks: Option<usize>,
 }
@@ -217,6 +220,9 @@ impl Options {
         if self.brighten > 100 {
             bail!("--brighten must be 0 to 100");
         }
+        if self.sharpen > 100 {
+            bail!("--sharpen must be 0 to 100");
+        }
         Ok(())
     }
 
@@ -294,12 +300,24 @@ impl Options {
         f.join(",")
     }
 
-    /// ffmpeg arguments that add fine temporal grain to the finished frames.
-    fn grain_filter(&self) -> Vec<String> {
-        if self.grain == 0 {
-            return Vec::new();
+    /// ffmpeg arguments for the finished, enlarged frames: sharpening (on
+    /// the brightness only, so colour noise is left alone), then fine
+    /// temporal grain, which must not be sharpened.
+    fn encode_filters(&self) -> Vec<String> {
+        let mut f = Vec::new();
+        if self.sharpen > 0 {
+            f.push(format!(
+                "format=yuv444p,cas=strength={:.2}:planes=1",
+                f64::from(self.sharpen) / 100.0
+            ));
         }
-        vec!["-vf".into(), format!("noise=alls={}:allf=t+u", self.grain)]
+        if self.grain > 0 {
+            f.push(format!("noise=alls={}:allf=t+u", self.grain));
+        }
+        if f.is_empty() {
+            return f;
+        }
+        vec!["-vf".into(), f.join(",")]
     }
 
     fn codec_args(&self) -> Vec<String> {
@@ -356,7 +374,7 @@ impl Options {
         temporal: Option<&dyn Temporal>,
     ) -> String {
         format!(
-            "v4|{}|{:?}|{:?}|{}|{:?}|{:?}|{:?}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{}|{}",
+            "v4|{}|{:?}|{:?}|{}|{:?}|{:?}|{:?}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{}",
             self.input.display(),
             self.denoise,
             self.deinterlace,
@@ -373,6 +391,7 @@ impl Options {
             self.colour_align,
             self.dehalo,
             self.brighten,
+            self.sharpen,
         )
     }
 }
@@ -574,7 +593,7 @@ fn run_chunk(
             "-i",
             "-",
         ])
-        .args(o.grain_filter())
+        .args(o.encode_filters())
         .args(o.codec_args())
         .args(["-an", "-f", "matroska"])
         .arg(part)
@@ -1018,6 +1037,7 @@ mod tests {
             colour_align: None,
             dehalo: 0,
             brighten: 0,
+            sharpen: 0,
         }
     }
 
@@ -1134,9 +1154,24 @@ mod tests {
     #[test]
     fn grain_is_added_only_when_asked() {
         let mut o = opts();
-        assert!(o.grain_filter().is_empty());
+        assert!(o.encode_filters().is_empty());
         o.grain = 4;
-        assert_eq!(o.grain_filter(), ["-vf", "noise=alls=4:allf=t+u"]);
+        assert_eq!(o.encode_filters(), ["-vf", "noise=alls=4:allf=t+u"]);
+        o.sharpen = 20;
+        assert_eq!(
+            o.encode_filters(),
+            [
+                "-vf",
+                "format=yuv444p,cas=strength=0.20:planes=1,noise=alls=4:allf=t+u"
+            ]
+        );
+        o.grain = 0;
+        assert_eq!(
+            o.encode_filters()[1],
+            "format=yuv444p,cas=strength=0.20:planes=1"
+        );
+        o.sharpen = 101;
+        assert!(o.check_picture(&dv()).is_err());
     }
 
     #[test]

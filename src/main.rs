@@ -78,6 +78,11 @@ struct Args {
     /// dim indoor tape. --analyze suggests a value for dark videos.
     #[arg(long, default_value_t = 0)]
     brighten: u32,
+    /// Sharpen the enlarged picture, 0..100 (contrast-adaptive, brightness
+    /// only, before grain is added). About 20 crisps up a soft AI upscale;
+    /// much higher also sharpens leftover noise.
+    #[arg(long, default_value_t = 0)]
+    sharpen: u32,
     /// DVD only: show the titles on the disc.
     #[arg(long)]
     list_titles: bool,
@@ -963,6 +968,7 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
         colour_align: a.colour_align.map(|s| (s.0, s.1)),
         dehalo: a.dehalo,
         brighten: a.brighten,
+        sharpen: a.sharpen,
     };
     o.check_picture(&info)?;
     let mut engine: Box<dyn Engine> = match &a.model {

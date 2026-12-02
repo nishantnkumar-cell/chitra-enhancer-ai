@@ -83,6 +83,13 @@ black and white stays white, so nothing is blown out. About 20-40 suits dim
 indoor tape; 100 doubles the brightness of a 25% grey. `--analyze` suggests a
 value only for clearly dark footage that is not already blown out. Off by default.
 
+### Sharpening
+
+`--sharpen 0..100` crisps up the enlarged picture with ffmpeg's contrast-adaptive
+sharpening, on the brightness only and before grain is added (so neither colour
+noise nor grain is sharpened). About 20 suits a soft AI upscale such as
+Real-ESRGAN; much higher also sharpens leftover tape noise. Off by default.
+
 ## DVDs
 
 `-i` also takes a DVD: an `.iso` image, a drive, or a folder holding `VIDEO_TS`.
