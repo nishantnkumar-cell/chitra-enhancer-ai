@@ -474,6 +474,16 @@ pub fn models_dir() -> Option<PathBuf> {
 
 /// The first `.onnx` in `dir` whose name starts with `prefix`, preferring FP16
 /// on a GPU and FP32 on the CPU.
+/// The built-in upscaler: 4x Nomos8k SPAN (weak), which keeps faces natural on
+/// tape and DVD footage at the speed of Real-ESRGAN compact.
+pub const UPSCALER: &str = "4xNomos8k_span_otf_weak";
+
+/// The downloaded upscaler to use when none is named: the built-in one, or
+/// Real-ESRGAN compact from an earlier version.
+pub fn find_upscaler(dir: &Path, prefer_fp16: bool) -> Option<PathBuf> {
+    find_model(dir, UPSCALER, prefer_fp16).or_else(|| find_model(dir, "realesr", prefer_fp16))
+}
+
 pub fn find_model(dir: &Path, prefix: &str, prefer_fp16: bool) -> Option<PathBuf> {
     let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
         .ok()?
@@ -845,5 +855,21 @@ mod tests {
         assert!(pick(true).ends_with("fastdvdnet_fp16.onnx"));
         assert!(pick(false).ends_with("fastdvdnet_fp32.onnx"));
         assert!(find_model(d.path(), "nothing", true).is_none());
+        // The built-in upscaler is preferred; Real-ESRGAN from an earlier
+        // version is still found.
+        assert!(find_upscaler(d.path(), true).is_none());
+        std::fs::write(d.path().join("realesr-general-x4v3_fp16.onnx"), b"x").unwrap();
+        assert!(
+            find_upscaler(d.path(), true)
+                .unwrap()
+                .ends_with("realesr-general-x4v3_fp16.onnx")
+        );
+        std::fs::write(d.path().join(format!("{UPSCALER}_fp16_opset17.onnx")), b"x").unwrap();
+        assert!(
+            find_upscaler(d.path(), true)
+                .unwrap()
+                .to_string_lossy()
+                .contains(UPSCALER)
+        );
     }
 }

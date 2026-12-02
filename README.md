@@ -216,16 +216,22 @@ Transparency is not kept.
 
 ## Getting the models
 
-`chitra-enhance models list` shows the models (an AI upscaler and the five-frame
-denoiser, FP16 for GPUs and FP32 for CPUs, about 20 MB in all);
+`chitra-enhance models list` shows the models (two AI upscalers and the five-frame
+denoiser, FP16 for GPUs and FP32 for CPUs, about 25 MB in all);
 `chitra-enhance models get all` downloads them into the models folder
 (`~/.local/share/chitra-enhance/models`, `%LOCALAPPDATA%\chitra-enhance\models`
 on Windows). Each file is checked against a SHA-256 built into the program and
 deleted if it does not match; nothing downloads unless you ask. The window has a
-**Download models** button. The files are format conversions of Real-ESRGAN's
-"compact" model (BSD-3-Clause) and FastDVDnet (MIT); their licences are in
-`docs/MODEL_LICENCES.md`. `scripts/export_*.py` rebuild them from the original
-weights if you prefer to verify them yourself. On a CPU the FP32 file is faster;
+**Download models** button.
+
+The default upscaler is **4x Nomos8k SPAN (weak)** by Helaman (CC BY 4.0, the
+author's own ONNX files, unchanged). On camcorder and DVD footage it keeps faces
+and skin natural where Real-ESRGAN's "compact" model looks waxy, at much the
+same speed (a 30 s PAL clip took 43 s against 40 s on an RTX 4070 Ti). Real-ESRGAN
+compact (BSD-3-Clause) is still offered (`--model realesr-general-x4v3_fp16.onnx`)
+and is used if it is the only upscaler downloaded. FastDVDnet is MIT. The licences
+are in `docs/MODEL_LICENCES.md`; `scripts/export_*.py` rebuild the Real-ESRGAN and
+FastDVDnet files from the original weights if you prefer to verify them yourself. On a CPU the FP32 file is faster;
 on a GPU use FP16. A 4x model can give a 2x result (`--scale 2`), usually sharper
 than a native 2x model.
 
@@ -283,7 +289,7 @@ Not covered by it, each under its own terms:
 * **Libraries and fonts built in:** notices in `THIRD_PARTY_LICENCES.txt` in
   every download (made by `scripts/third_party_licences.py`). Each release also
   carries the complete source, libraries included.
-* **AI models:** downloaded separately, BSD-3-Clause and MIT
+* **AI models:** downloaded separately, CC BY 4.0, BSD-3-Clause and MIT
   (`docs/MODEL_LICENCES.md`).
 * **FFmpeg and ONNX Runtime:** separate programs you install yourself.
 * **Your pictures and videos** are yours; the licence does not apply to what the

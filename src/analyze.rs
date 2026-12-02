@@ -452,7 +452,7 @@ pub fn recommend(info: &VideoInfo, measures: &[Measure], have: Available) -> Rep
     } else if ai_upscaler {
         format!("Standard definition ({}x{}): enlarge 2x with the AI upscaler, which draws crisper edges.", info.width, info.height)
     } else {
-        "Standard definition: enlarge 2x (fetch the AI upscaler with `models get realesr` for crisper edges).".into()
+        "Standard definition: enlarge 2x (fetch the AI upscaler with `models get nomos8k` for crisper edges).".into()
     });
 
     let edges: [usize; 4] = std::array::from_fn(|i| {

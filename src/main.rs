@@ -237,7 +237,7 @@ fn models_command(args: &[String]) -> Result<()> {
                     "not installed"
                 };
                 println!(
-                    "  {:34} {:>5.1} MB  {state}  - {}",
+                    "  {:42} {:>5.1} MB  {state}  - {}",
                     m.file,
                     m.bytes as f64 / 1e6,
                     m.what
@@ -379,7 +379,7 @@ fn installed_models() -> (Option<PathBuf>, Option<PathBuf>) {
     // The CPU build of a model is the faster one without a GPU.
     let fp16 = chitra_enhance::models::likely_gpu();
     (
-        job::find_model(&dir, "realesr", fp16),
+        job::find_upscaler(&dir, fp16),
         job::find_model(&dir, "fastdvdnet", fp16),
     )
 }

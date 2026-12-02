@@ -1,8 +1,17 @@
 # Licences of the model files
 
 The ONNX files offered by `chitra-enhance models get` are format conversions
-(weights unchanged, FP32 and FP16) of two openly licensed networks. Their
-licences are reproduced here as they require.
+(weights unchanged, FP32 and FP16) of three openly licensed networks. Their
+licences are given here as they require.
+
+## 4x Nomos8k_span_otf_weak (the default upscaler)
+
+"4x Nomos8k_span_otf_weak" by Helaman, licensed under CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/). Source:
+https://openmodeldb.info/models/4x-Nomos8k-span-otf-weak (the author's ONNX
+files, opset 17, FP16 and FP32, redistributed unchanged:
+`4xNomos8k_span_otf_weak_fp16_opset17.onnx` and
+`4xNomos8k_span_otf_weak_fp32_opset17.onnx`). No changes were made.
 
 ## realesr-general-x4v3 (Real-ESRGAN "compact", https://github.com/xinntao/Real-ESRGAN)
 

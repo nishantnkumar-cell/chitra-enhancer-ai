@@ -162,7 +162,7 @@ impl App {
         let mut s = Settings::default();
         if let Some(dir) = job::models_dir() {
             let fp16 = chitra_enhance::models::likely_gpu();
-            s.model = job::find_model(&dir, "realesr", fp16);
+            s.model = job::find_upscaler(&dir, fp16);
             s.five_frame_model = job::find_model(&dir, "fastdvdnet", fp16);
         }
         App {
@@ -225,8 +225,9 @@ impl App {
         let dir = job::models_dir();
         let fp16 = chitra_enhance::models::likely_gpu();
         let find = |p: &str| dir.as_deref().and_then(|d| job::find_model(d, p, fp16));
+        let upscaler = dir.as_deref().and_then(|d| job::find_upscaler(d, fp16));
         self.offer_models = (
-            self.s.model.clone().or_else(|| find("realesr")),
+            self.s.model.clone().or(upscaler),
             self.s
                 .five_frame_model
                 .clone()
@@ -309,7 +310,7 @@ impl App {
                 .s
                 .model
                 .take()
-                .or_else(|| job::find_model(&dir, "realesr", fp16));
+                .or_else(|| job::find_upscaler(&dir, fp16));
             self.s.five_frame_model = self
                 .s
                 .five_frame_model
@@ -427,8 +428,8 @@ impl App {
                 let dir = job::models_dir();
                 let fp16 = chitra_enhance::models::likely_gpu();
                 let find = |p: &str| dir.as_deref().and_then(|d| job::find_model(d, p, fp16));
-                self.s
-                    .apply(&r.suggestion, find("realesr"), find("fastdvdnet"));
+                let upscaler = dir.as_deref().and_then(|d| job::find_upscaler(d, fp16));
+                self.s.apply(&r.suggestion, upscaler, find("fastdvdnet"));
                 self.report = Some(r);
                 self.query_note = "suggested settings filled in: change anything you like".into();
             }
