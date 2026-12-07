@@ -212,6 +212,7 @@ fn a_temporal_stage_keeps_every_frame_of_every_chunk() {
         deinterlace: video::Deinterlace::Off,
         double_rate: false,
         codec: video::Codec::H264,
+        on_gpu: false,
         crf: Some(20),
         preset: Some("ultrafast".into()),
         chunk_secs: 2.0,

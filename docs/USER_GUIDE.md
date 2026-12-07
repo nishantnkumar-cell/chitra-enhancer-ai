@@ -126,6 +126,7 @@ chitra-enhance -i wedding.iso -o wedding/ --title all   # every title, into a fo
 | Line up colour | `--colour-align BLUE:RED` | For colour spilling above or below objects, common on tape. |
 | Correct a colour cast | `--colour-shift BLUE:RED` | If whites look tinted. Not applied automatically: check with a preview. |
 | Video quality | `--crf` | Lower is better and bigger. 18 is very good. |
+| Encode on | `--encoder auto/gpu/cpu` | *auto* uses an NVIDIA graphics card when it can. *cpu* makes somewhat smaller files and is slower. |
 | Video format | `--codec h265/h264/av1/prores` | *h264* plays on the oldest devices. |
 
 ## 6. How long it takes

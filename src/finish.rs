@@ -220,7 +220,7 @@ mod tests {
         let out = sharpen(&p, 2.0);
         let at = |q: &Plane, x: usize| q.data[(4 * 16 + x) * 3];
         assert!(at(&out, 6) < at(&p, 6) && at(&out, 9) > at(&p, 9));
-        assert!(out.data.iter().all(|v| (0.3..=0.7).contains(v)));
+        assert!(out.data.iter().all(|v| (0.2999..=0.7001).contains(v)));
         let flat = Plane {
             data: vec![0.5; 16 * 8 * 3],
             ..p

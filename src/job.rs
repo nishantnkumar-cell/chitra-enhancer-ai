@@ -22,6 +22,8 @@ pub struct Settings {
     /// "auto", "on", "off"
     pub deinterlace: String,
     pub codec: String,
+    /// "auto", "gpu", "cpu"
+    pub encoder: String,
     pub grain: Option<u32>,
     pub device: String,
     pub vram_gb: usize,
@@ -73,6 +75,7 @@ impl Default for Settings {
             denoise: "medium".into(),
             deinterlace: "auto".into(),
             codec: "h265".into(),
+            encoder: "auto".into(),
             grain: None,
             device: "auto".into(),
             vram_gb: 8,
@@ -277,6 +280,8 @@ impl Settings {
             self.vram_gb.to_string(),
             "--codec".into(),
             self.codec.clone(),
+            "--encoder".into(),
+            self.encoder.clone(),
         ];
         if let Some(t) = self.tile {
             a.extend(["--tile-size".into(), t.to_string()]);
@@ -415,6 +420,7 @@ impl Settings {
             }
             a.extend(["--deinterlace".into(), self.deinterlace.clone()]);
             a.extend(["--codec".into(), self.codec.clone()]);
+            a.extend(["--encoder".into(), self.encoder.clone()]);
             if let Some(c) = self.crf {
                 a.extend(["--crf".into(), c.to_string()]);
             }
@@ -726,7 +732,9 @@ mod tests {
                 "--deinterlace",
                 "auto",
                 "--codec",
-                "h265"
+                "h265",
+                "--encoder",
+                "auto"
             ]
         );
     }

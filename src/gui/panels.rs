@@ -729,6 +729,22 @@ impl App {
             },
         );
         if s.codec != "prores" {
+            row(ui, "Encode on", |ui| {
+                combo(
+                    ui,
+                    "encoder",
+                    &mut s.encoder,
+                    &[
+                        ("auto", "Fastest found"),
+                        ("gpu", "Graphics card"),
+                        ("cpu", "Processor"),
+                    ],
+                );
+            });
+            note(
+                ui,
+                "An NVIDIA graphics card is much faster. The processor makes somewhat smaller files.",
+            );
             let mut auto = s.crf.is_none();
             ui.checkbox(&mut auto, "Usual quality for the format");
             if auto {

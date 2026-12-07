@@ -6,7 +6,7 @@ use clap::{Parser, ValueEnum};
 
 use chitra_enhance::engine::{Engine, Lanczos};
 use chitra_enhance::ffmpeg::{self, Tools};
-use chitra_enhance::video::{self, Codec, Deinterlace, Denoise, Options, Stopped};
+use chitra_enhance::video::{self, Codec, Deinterlace, Denoise, Encoder, Options, Stopped};
 use chitra_enhance::{analyze, disc, options};
 
 /// Accepts an empty path (meaning "not given"), which clap's own parser refuses.
@@ -181,6 +181,10 @@ struct Args {
     double_rate: bool,
     #[arg(long, value_enum, default_value_t = Codec::H265)]
     codec: Codec,
+    /// Who encodes the video. The graphics card (NVIDIA) is several times
+    /// faster; the processor makes somewhat smaller files.
+    #[arg(long, value_enum, default_value_t = Encoder::Auto)]
+    encoder: Encoder,
     /// Video quality (lower is better; codec default if not given).
     #[arg(long)]
     crf: Option<u32>,
@@ -542,6 +546,9 @@ fn users_settings(a: &Args) -> chitra_enhance::job::Settings {
     };
     if let Some(c) = name(a.codec.to_possible_value()) {
         s.codec = c;
+    }
+    if let Some(e) = name(a.encoder.to_possible_value()) {
+        s.encoder = e;
     }
     #[cfg(feature = "onnx")]
     if let Some(d) = name(a.device.to_possible_value()) {
@@ -1040,7 +1047,7 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
         },
         if info.has_audio { ", with audio" } else { "" }
     );
-    let o = Options {
+    let mut o = Options {
         input: a.input.clone(),
         output: a.output.clone(),
         tools,
@@ -1048,6 +1055,7 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
         deinterlace: a.deinterlace,
         double_rate: a.double_rate,
         codec: a.codec,
+        on_gpu: false,
         crf: a.crf,
         preset: a.preset.clone(),
         chunk_secs: a.chunk_seconds,
@@ -1066,6 +1074,9 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
     };
     o.check_picture(&info)?;
     let mut engine = make_engine(&a, a.model.as_deref(), false)?;
+    let (w, h) = o.frame_size(&info);
+    let n = engine.scale();
+    o.choose_encoder(a.encoder, w * n, h * n)?;
     let measured = if a.temporal_sigma.is_none()
         && (a.measure_noise || a.temporal_model.is_some() || a.dry_run)
     {
@@ -1119,6 +1130,7 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
         eprintln!("Temporal denoiser: {}", t.describe());
     }
     eprintln!("Engine: {}", engine.describe());
+    eprintln!("Encoding on the {}", o.describe_encoder());
     if a.dry_run {
         return Ok(None);
     }
