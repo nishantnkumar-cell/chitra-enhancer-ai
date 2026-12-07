@@ -23,7 +23,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
         with:
           toolchain: stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
       - run: cargo install cargo-about --version 0.9.3 --locked --features cli
       - run: python3 scripts/third_party_licences.py notices/THIRD_PARTY_LICENCES.txt
       - name: Source, libraries included
@@ -57,8 +56,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
         with:
           toolchain: stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - run: cargo build --release --features gui,onnx,server
+      # No shared build cache and no lock file changes: what ships is built
+      # from the committed sources and Cargo.lock alone.
+      - run: cargo build --release --locked --features gui,onnx,server
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: notices
