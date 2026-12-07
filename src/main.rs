@@ -38,6 +38,19 @@ fn parse_shift(s: &str) -> Result<Shift, String> {
     Ok(Shift(n(a)?, n(b)?))
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Part([u32; 4]);
+
+fn parse_part(s: &str) -> Result<Part, String> {
+    match parse_crop(s) {
+        Ok(Edges([_, _, w, h])) if w == 0 || h == 0 => {
+            Err("the width and height must be above 0".into())
+        }
+        Ok(Edges(v)) => Ok(Part(v)),
+        Err(_) => Err("give four numbers, left:top:width:height".into()),
+    }
+}
+
 /// Restore and enlarge old, noisy video (camcorder, tape) on your own computer.
 #[derive(Parser, Debug, Clone)]
 #[command(
@@ -120,6 +133,17 @@ struct Args {
     /// writes the short clip to -o plus a before/after picture next to it.
     #[arg(long, value_name = "SECONDS")]
     preview: Option<f64>,
+    /// Where --preview starts, in seconds. Default: the middle of the video.
+    #[arg(long, value_name = "SECONDS", requires = "preview")]
+    preview_at: Option<f64>,
+    /// Write one untouched frame from this second of the video to -o (.png),
+    /// print `VIDEO width height fps seconds interlaced|progressive` and stop.
+    #[arg(long, value_name = "SECONDS")]
+    still: Option<f64>,
+    /// Photos: enhance only this part, to try the settings quickly. Pixels from
+    /// the left and the top, then width and height, for example 800:600:640:480.
+    #[arg(long, value_name = "X:Y:W:H", value_parser = parse_part)]
+    part: Option<Part>,
     /// Try three ways of restoring the video on a short sample (--preview sets
     /// its length, default 5 seconds), say how long each would take, and print
     /// the command for each. -o names the folder for the samples.
@@ -357,6 +381,15 @@ fn real_main() -> Result<()> {
         return options_file(&a);
     }
     need_output(&a)?;
+    if let Some(at) = a.still {
+        if !a.input.is_file() || is_photo(&a.input) {
+            bail!("--still takes a frame from one video or a DVD");
+        }
+        let tools = Tools::locate(a.ffmpeg.as_deref())?;
+        let input = std::path::absolute(&a.input)?;
+        let info = ffmpeg::probe(&tools, &input)?;
+        return still(&a, &tools, &input, &info, at);
+    }
     if a.input.is_dir() {
         return batch(a);
     }
@@ -367,6 +400,42 @@ fn need_output(a: &Args) -> Result<()> {
     if a.output.as_os_str().is_empty() {
         bail!("say where to write the result with -o");
     }
+    Ok(())
+}
+
+/// `--still`: one frame of `input` as it is (only deinterlaced and with square
+/// pixels), and what kind of video it is.
+fn still(
+    a: &Args,
+    tools: &Tools,
+    input: &std::path::Path,
+    info: &ffmpeg::VideoInfo,
+    at: f64,
+) -> Result<()> {
+    if !at.is_finite() || at < 0.0 {
+        bail!("--still must be 0 or more seconds");
+    }
+    let output = std::path::absolute(&a.output)?;
+    if !output
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"))
+    {
+        bail!("--still writes a .png");
+    }
+    chitra_enhance::photo::check_paths(input, &output, a.force)?;
+    video::still(tools, input, info, at, &output)?;
+    println!(
+        "VIDEO {} {} {:.3} {:.3} {}",
+        info.width,
+        info.height,
+        info.fps(),
+        info.duration,
+        if info.interlaced {
+            "interlaced"
+        } else {
+            "progressive"
+        }
+    );
     Ok(())
 }
 
@@ -730,11 +799,20 @@ fn disc_mode(a: Args, src: PathBuf) -> Result<()> {
         }
     );
 
-    if a.analyze || a.options || a.measure_noise || a.preview.is_some() {
+    if a.analyze || a.options || a.measure_noise || a.preview.is_some() || a.still.is_some() {
         if all {
             bail!("pick one title with --title for this");
         }
         let tmp = tempfile::tempdir()?;
+        if let Some(at) = a.still {
+            need_output(&a)?;
+            let f = tmp.path().join("still.mkv");
+            let from = at.clamp(0.0, (first.seconds - 2.0).max(0.0));
+            disc::import(&tools, &src, first.number, Some((from, 2.0)), &f)?;
+            let mut info = ffmpeg::probe(&tools, &f)?;
+            info.duration = first.seconds;
+            return still(&a, &tools, &f, &info, (at - from).max(0.0));
+        }
         if a.analyze || a.options {
             let mut samples = Vec::new();
             for (i, at) in analyze::positions(first.seconds).into_iter().enumerate() {
@@ -754,10 +832,12 @@ fn disc_mode(a: Args, src: PathBuf) -> Result<()> {
             return try_options(&a, &tools, &info, &samples, &middle);
         }
         let len = a.preview.map_or(20.0, |p| p.clamp(1.0, 30.0) + 2.0);
-        let start = ((first.seconds - len) / 2.0).max(0.0);
+        let last = (first.seconds - len).max(0.0);
+        let start = a.preview_at.map_or(last / 2.0, |at| at.clamp(0.0, last));
         let f = tmp.path().join("sample.mkv");
         disc::import(&tools, &src, first.number, Some((start, len)), &f)?;
         let mut one = a.clone();
+        one.preview_at = one.preview_at.map(|at| at - start);
         one.input = f;
         if one.output.as_os_str().is_empty() {
             if a.preview.is_some() {
@@ -841,8 +921,8 @@ fn disc_title(
 /// up where it stopped (and an interrupted video resumes inside its own work folder).
 fn batch(a: Args) -> Result<()> {
     use chitra_enhance::job;
-    if a.preview.is_some() || a.measure_noise || a.options {
-        bail!("--preview, --options and --measure-noise work on one file at a time");
+    if a.preview.is_some() || a.measure_noise || a.options || a.part.is_some() {
+        bail!("--preview, --options, --part and --measure-noise work on one file at a time");
     }
     if a.output.is_file() {
         bail!(
@@ -919,6 +999,9 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
     if a.preview.is_some_and(|p| !(1.0..=30.0).contains(&p)) {
         bail!("--preview must be 1 to 30 seconds");
     }
+    if a.preview_at.is_some_and(|p| !p.is_finite() || p < 0.0) {
+        bail!("--preview-at must be 0 or more seconds");
+    }
     if a.temporal_sigma
         .is_some_and(|v| !(0.0..=100.0).contains(&v))
     {
@@ -930,6 +1013,9 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
     video::REPORT_PROGRESS.store(a.progress, Ordering::Relaxed);
     if is_photo(&a.input) {
         return photo_mode(&a).map(|()| None);
+    }
+    if a.part.is_some() {
+        bail!("--part is for photos; a video has --preview");
     }
     let tools = Tools::locate(a.ffmpeg.as_deref())?;
     let info = ffmpeg::probe(&tools, &a.input)?;
@@ -1048,7 +1134,14 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
                 o.output.display()
             );
         }
-        let p = video::preview(&o, engine.as_mut(), temporal.as_deref_mut(), &info, secs)?;
+        let p = video::preview(
+            &o,
+            engine.as_mut(),
+            temporal.as_deref_mut(),
+            &info,
+            secs,
+            a.preview_at,
+        )?;
         let mins = p.whole.as_secs().div_ceil(60);
         eprintln!(
             "Preview clip: {}\nBefore/after picture: {}\nThe whole video would take about {} h {:02} min at this speed.",
@@ -1144,6 +1237,7 @@ fn photo_mode(a: &Args) -> Result<()> {
         output: a.output.clone(),
         jxl_distance: a.jxl_distance,
         force: a.force,
+        part: a.part.map(|Part(p)| p),
     };
     if a.dry_run {
         photo::check_paths(&o.input, &o.output, o.force)?;

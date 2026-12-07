@@ -778,7 +778,46 @@ fn pace(total: f64, first: f64, frames: u64) -> (f64, f64) {
     }
 }
 
-/// Processes only `secs` seconds from the middle of the video, with the real
+/// Writes the frame at `at` seconds to `out`, untouched apart from combining the
+/// fields of interlaced video and making the pixels square.
+pub fn still(tools: &Tools, input: &Path, info: &VideoInfo, at: f64, out: &Path) -> Result<()> {
+    let (w, h) = info.square_size();
+    let mut filters = String::new();
+    if info.interlaced {
+        filters.push_str("bwdif=mode=send_frame:parity=auto:deint=all,");
+    }
+    filters.push_str(&format!("scale={w}:{h}:flags=lanczos,setsar=1"));
+    // The very end often holds no whole frame.
+    let mut at = at.min((info.duration - 0.5).max(0.0));
+    loop {
+        let st = Command::new(&tools.ffmpeg)
+            .args(["-v", "error", "-y", "-ss", &format!("{at:.3}"), "-i"])
+            .arg(input)
+            .args([
+                "-map",
+                "0:v:0",
+                "-vf",
+                &filters,
+                "-frames:v",
+                "1",
+                "-update",
+                "1",
+            ])
+            .arg(out)
+            .stdin(Stdio::null())
+            .status()
+            .context("cannot start ffmpeg")?;
+        if st.success() && out.metadata().is_ok_and(|m| m.len() > 0) {
+            return Ok(());
+        }
+        if at == 0.0 {
+            bail!("ffmpeg could not read a frame of the video ({st})");
+        }
+        at = 0.0;
+    }
+}
+
+/// Processes only `secs` seconds (from `at`, or else the middle), with the real
 /// settings, so they can be judged in seconds instead of hours. The clip has
 /// no audio and nothing is resumable; the still compares one frame.
 pub fn preview(
@@ -787,6 +826,7 @@ pub fn preview(
     temporal: Option<&mut (dyn Temporal + 'static)>,
     info: &VideoInfo,
     secs: f64,
+    at: Option<f64>,
 ) -> Result<Preview> {
     if secs <= 0.0 {
         bail!("--preview needs a number of seconds above 0");
@@ -796,7 +836,8 @@ pub fn preview(
         bail!("the output must not be the input");
     }
     let dur = secs.min(info.duration);
-    let start = ((info.duration - dur) / 2.0).max(0.0);
+    let last = (info.duration - dur).max(0.0);
+    let start = at.map_or(last / 2.0, |at| at.clamp(0.0, last));
     let (fn_, fd) = o.out_fps(info);
     let total = (dur * fn_ as f64 / fd as f64).ceil() as u64;
     let bar = ProgressBar::with_draw_target(Some(total), indicatif::ProgressDrawTarget::hidden());
