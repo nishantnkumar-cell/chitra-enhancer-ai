@@ -162,6 +162,15 @@ fn read(bytes: &[u8], max_pixels: u64) -> Result<Read> {
     let mut limits = Limits::default();
     limits.max_alloc = Some(2 << 30);
     if is_jxl(bytes) {
+        // A file that breaks off would come out as part of a picture, and its
+        // decoder can fail badly on one (found by the fuzzer).
+        let whole = jxl_oxide::JxlImage::builder()
+            .alloc_tracker(jxl_oxide::AllocTracker::with_limit(2 << 30))
+            .read(Cursor::new(bytes))
+            .is_ok_and(|i| i.num_loaded_keyframes() > 0);
+        if !whole {
+            bail!("cannot read this image: the JPEG XL file is damaged or incomplete");
+        }
         let mut decoder = jxl_oxide::integration::JxlDecoder::new(Cursor::new(bytes))
             .context("cannot read this image")?;
         decoder.set_limits(limits)?;
@@ -365,6 +374,73 @@ mod tests {
         // The JPEG XL decodes back to the same size.
         let jxl = std::fs::read(d.path().join("out.jxl")).unwrap();
         assert!(jxl.starts_with(&[0xFF, 0x0A]) || jxl.starts_with(b"\0\0\0\x0cJXL "));
+    }
+
+    #[test]
+    fn a_jpeg_xl_file_that_breaks_off_is_refused() {
+        // Found by the fuzzer: the decoder panicked on these bytes.
+        let found: &[u8] = &[255, 10, 255, 10, 10, 50, 39, 80, 49, 80, 39, 49, 96];
+        assert!(decode(found).is_err());
+        let d = tempfile::tempdir().unwrap();
+        let bytes = png_bytes(64, 48);
+        std::fs::write(d.path().join("in.png"), &bytes).unwrap();
+        let o = opts(d.path(), "out.jxl");
+        run(&o, &bytes, &mut Lanczos::new(2)).unwrap();
+        let whole = std::fs::read(&o.output).unwrap();
+        assert!(decode(&whole).is_ok());
+        for n in (0..whole.len() - 1).step_by(7) {
+            assert!(
+                decode(&whole[..n]).is_err(),
+                "cut at {n} of {}",
+                whole.len()
+            );
+        }
+    }
+
+    /// `JXL_TRIES=20000 cargo test --release --lib damaged_jpeg_xl -- --ignored`
+    #[test]
+    #[ignore]
+    fn damaged_jpeg_xl_never_panics() {
+        let d = tempfile::tempdir().unwrap();
+        let bytes = png_bytes(24, 16);
+        std::fs::write(d.path().join("in.png"), &bytes).unwrap();
+        let o = opts(d.path(), "out.jxl");
+        run(&o, &bytes, &mut Lanczos::new(1)).unwrap();
+        let good = std::fs::read(&o.output).unwrap();
+        let tries = std::env::var("JXL_TRIES").map_or(1000, |n| n.parse().unwrap());
+        let mut seed = 88172645463325252u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as usize
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        let mut slowest = std::time::Duration::ZERO;
+        for i in 0..tries {
+            let mut b = if i % 2 == 0 {
+                good.clone()
+            } else {
+                let n = next() % 60 + 1;
+                [vec![255, 10], (0..n).map(|_| next() as u8).collect()].concat()
+            };
+            for _ in 0..next() % 4 {
+                let at = next() % b.len();
+                b[at] ^= 1 << (next() % 8);
+            }
+            let started = std::time::Instant::now();
+            if std::panic::catch_unwind(|| drop(decode_with_limit(&b, 4_000_000))).is_err() {
+                seen.insert(b);
+            }
+            slowest = slowest.max(started.elapsed());
+        }
+        println!("{tries} tries, the slowest took {slowest:?}");
+        assert!(
+            seen.is_empty(),
+            "{} panics, first {:?}",
+            seen.len(),
+            seen.first()
+        );
     }
 
     #[test]
