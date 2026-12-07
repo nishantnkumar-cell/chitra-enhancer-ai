@@ -402,6 +402,21 @@ impl App {
             "Tape and DVD store half-pictures. Choose Always if you still see comb-like teeth on moving edges.",
         );
         ui.add_enabled_ui(s.deinterlace != "off", |ui| {
+            row(ui, "Method", |ui| {
+                combo(
+                    ui,
+                    "deinterlacer",
+                    &mut s.deinterlacer,
+                    &[
+                        ("auto", "Best installed"),
+                        ("qtgmc", "QTGMC, steadier"),
+                        ("bwdif", "bwdif, fast"),
+                    ],
+                );
+            });
+            if !chitra_enhance::qtgmc::usual_python().is_some_and(|p| p.exists()) {
+                note(ui, "QTGMC is an optional extra and is not installed. The README says how to add it.");
+            }
             ui.checkbox(&mut s.double_rate, "Keep all the motion");
         });
         note(

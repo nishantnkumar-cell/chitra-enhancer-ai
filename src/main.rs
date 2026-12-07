@@ -6,7 +6,9 @@ use clap::{Parser, ValueEnum};
 
 use chitra_enhance::engine::{Engine, Lanczos};
 use chitra_enhance::ffmpeg::{self, Tools};
-use chitra_enhance::video::{self, Codec, Deinterlace, Denoise, Encoder, Options, Stopped};
+use chitra_enhance::video::{
+    self, Codec, Deinterlace, Deinterlacer, Denoise, Encoder, Options, Stopped,
+};
 use chitra_enhance::{analyze, disc, options};
 
 /// Accepts an empty path (meaning "not given"), which clap's own parser refuses.
@@ -181,6 +183,13 @@ struct Args {
     denoise: Denoise,
     #[arg(long, value_enum, default_value_t = Deinterlace::Auto)]
     deinterlace: Deinterlace,
+    /// Who deinterlaces. QTGMC is steadier and cleaner on tape but is an optional
+    /// extra to install (see the README).
+    #[arg(long, value_enum, default_value_t = Deinterlacer::Auto)]
+    deinterlacer: Deinterlacer,
+    /// The Python to run QTGMC with, if it is not in the usual place.
+    #[arg(long, value_name = "FILE")]
+    qtgmc_python: Option<PathBuf>,
     /// Keep both fields of interlaced video: smoother motion, twice the frames.
     #[arg(long)]
     double_rate: bool,
@@ -1058,6 +1067,7 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
         tools,
         denoise: a.denoise,
         deinterlace: a.deinterlace,
+        qtgmc: None,
         double_rate: a.double_rate,
         codec: a.codec,
         on_gpu: false,
@@ -1079,6 +1089,7 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
         smooth: a.smooth,
     };
     o.check_picture(&info)?;
+    o.choose_deinterlacer(a.deinterlacer, a.qtgmc_python.clone(), &info)?;
     let mut engine = make_engine(&a, a.model.as_deref(), false)?;
     let (w, h) = o.frame_size(&info);
     let n = engine.scale();
@@ -1131,6 +1142,7 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
         ),
         None => None,
     };
+    eprintln!("Deinterlacing: {}", o.describe_deinterlacer(&info));
     eprintln!("Filters: {}", o.decode_filters(&info));
     if let Some(t) = &temporal {
         eprintln!("Temporal denoiser: {}", t.describe());

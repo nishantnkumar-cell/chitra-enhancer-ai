@@ -16,7 +16,7 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::ScopedJoinHandle;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::ValueEnum;
 use indicatif::{ProgressBar, ProgressStyle};
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::engine::Engine;
 use crate::ffmpeg::{Tools, VideoInfo};
 use crate::infer::{plane_from_rgb8, rgb8_from_plane};
+use crate::qtgmc;
 use crate::smooth::Smoother;
 use crate::temporal::{Temporal, Window};
 
@@ -106,6 +107,16 @@ pub enum Encoder {
     Cpu,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
+pub enum Deinterlacer {
+    /// QTGMC if it is installed, else bwdif.
+    Auto,
+    /// ffmpeg's own: fast and always there.
+    Bwdif,
+    /// Steadier and cleaner on tape, slower; an optional extra (see the README).
+    Qtgmc,
+}
+
 #[derive(Clone, Debug)]
 pub struct Options {
     pub input: PathBuf,
@@ -113,6 +124,9 @@ pub struct Options {
     pub tools: Tools,
     pub denoise: Denoise,
     pub deinterlace: Deinterlace,
+    /// The Python that runs QTGMC in place of ffmpeg's deinterlacer (see
+    /// `choose_deinterlacer`).
+    pub qtgmc: Option<PathBuf>,
     /// Keep both fields of interlaced video (twice the frame rate).
     pub double_rate: bool,
     pub codec: Codec,
@@ -279,6 +293,13 @@ impl Options {
             };
             f.push(format!("bwdif=mode={mode}:parity=auto:deint=all"));
         }
+        f.push(self.repair_filters(info));
+        f.join(",")
+    }
+
+    /// The part of `decode_filters` that comes after deinterlacing.
+    fn repair_filters(&self, info: &VideoInfo) -> String {
+        let mut f: Vec<String> = Vec::new();
         let cut = self.cropped(info);
         if let Some([l, _, t, _]) = self.crop {
             f.push(format!("crop={}:{}:{l}:{t}", cut.width, cut.height));
@@ -413,6 +434,123 @@ impl Options {
     }
 
     /// For the log.
+    pub fn describe_deinterlacer(&self, info: &VideoInfo) -> &'static str {
+        match (self.interlaced(info), &self.qtgmc) {
+            (false, _) => "not needed",
+            (true, Some(_)) => "QTGMC",
+            (true, None) => "bwdif",
+        }
+    }
+
+    /// Settles who deinterlaces. Asking for QTGMC where it cannot run is an error;
+    /// with `Auto` ffmpeg does it instead.
+    pub fn choose_deinterlacer(
+        &mut self,
+        want: Deinterlacer,
+        python: Option<PathBuf>,
+        info: &VideoInfo,
+    ) -> Result<()> {
+        self.qtgmc = None;
+        if want == Deinterlacer::Bwdif || !self.interlaced(info) {
+            return Ok(());
+        }
+        let found = python.or_else(|| qtgmc::usual_python().filter(|p| p.exists()));
+        let Some(p) = found else {
+            if want == Deinterlacer::Qtgmc {
+                bail!("QTGMC is not installed (see \"Better deinterlacing\" in the README)");
+            }
+            return Ok(());
+        };
+        let fits = if info.width.is_multiple_of(4) && info.height.is_multiple_of(4) {
+            qtgmc::check(&p)
+        } else {
+            Err(anyhow!("QTGMC needs a width and height that divide by 4"))
+        };
+        match fits {
+            Ok(()) => self.qtgmc = Some(p),
+            Err(e) if want == Deinterlacer::Qtgmc => return Err(e),
+            Err(e) => eprintln!("{e}. Deinterlacing with bwdif instead."),
+        }
+        Ok(())
+    }
+
+    /// Starts the programs that turn part of the video into RGB frames, in the
+    /// order the picture passes through them. The last one's output is to be read.
+    fn start_decoder(&self, info: &VideoInfo, start: f64, span: Span) -> Result<Vec<Child>> {
+        let (num, den) = self.out_fps(info);
+        let ffmpeg = || {
+            let mut c = Command::new(&self.tools.ffmpeg);
+            c.args(["-v", "error"]);
+            c.stdout(Stdio::piped()).stderr(Stdio::inherit());
+            c
+        };
+        let pairs = if num == info.fps_num { 1 } else { 2 };
+        // With QTGMC ffmpeg first only unpacks: bare frames with their top field
+        // first, in the colour matrix assumed for video that does not name one.
+        let (filters, rate, pix_fmt, each) = match self.qtgmc {
+            None => (self.decode_filters(info), (num, den), "rgb24", 1),
+            Some(_) => (
+                "fieldorder=tff,scale=interl=1:out_color_matrix=bt601:out_range=tv,format=yuv420p"
+                    .into(),
+                (info.fps_num, info.fps_den),
+                "yuv420p",
+                pairs,
+            ),
+        };
+        let mut dec = ffmpeg();
+        dec.args(["-nostdin", "-ss", &format!("{start:.6}")]);
+        if let Span::Seconds(d) = span {
+            dec.args(["-t", &format!("{d:.6}")]);
+        }
+        dec.arg("-i")
+            .arg(&self.input)
+            .args(["-an", "-sn", "-vf", &filters])
+            // Frames at exactly the rate the encoder is told: ffmpeg would
+            // otherwise pick the stream's nominal rate, and a variable-rate source
+            // (phones, screen recordings) would come out at another length than
+            // its sound.
+            .args(["-fps_mode", "cfr", "-r", &format!("{}/{}", rate.0, rate.1)]);
+        if let Span::Frames(n) = span {
+            dec.args(["-frames:v", &(n / each).to_string()]);
+        }
+        let dec = dec
+            .args(["-f", "rawvideo", "-pix_fmt", pix_fmt, "-"])
+            .spawn()
+            .context("cannot start the ffmpeg decoder")?;
+        let mut all = vec![dec];
+        let Some(python) = &self.qtgmc else {
+            return Ok(all);
+        };
+        let size = (info.width, info.height);
+        let mut next = |mut c: Command, what: &'static str| -> Result<()> {
+            let from = all.last_mut().and_then(|c| c.stdout.take());
+            let started = from
+                .context("no decoder output")
+                .and_then(|from| c.stdin(from).spawn().context(what));
+            match started {
+                Ok(c) => all.push(c),
+                Err(e) => {
+                    kill(&mut all.iter_mut().collect::<Vec<_>>());
+                    return Err(e);
+                }
+            }
+            Ok(())
+        };
+        let mut q = qtgmc::command(python, size, rate, pairs == 2);
+        // VapourSynth lists every old plugin it skips, so its messages are only
+        // shown by the check beforehand.
+        q.stdout(Stdio::piped()).stderr(Stdio::inherit());
+        next(q, "cannot start QTGMC")?;
+        let mut tidy = ffmpeg();
+        tidy.args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s"])
+            .arg(format!("{}x{}", size.0, size.1))
+            .args(["-r", &format!("{num}/{den}"), "-i", "-"])
+            .args(["-vf", &self.repair_filters(info)])
+            .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+        next(tidy, "cannot start the ffmpeg filters")?;
+        Ok(all)
+    }
+
     pub fn describe_encoder(&self) -> &'static str {
         if self.on_gpu {
             "graphics card"
@@ -484,7 +622,11 @@ impl Options {
             self.input.display(),
             self.denoise,
             self.deinterlace,
-            self.double_rate,
+            format_args!(
+                "{}{}",
+                self.double_rate,
+                if self.qtgmc.is_some() { " qtgmc" } else { "" }
+            ),
             self.codec,
             if self.on_gpu { " gpu" } else { "" },
             self.crf,
@@ -749,29 +891,7 @@ fn run_chunk(
     let s = engine.scale();
     let (ow, oh) = (w * s, h * s);
     let (fn_, fd) = o.out_fps(info);
-    let mut dec = Command::new(&o.tools.ffmpeg)
-        .args(["-v", "error", "-nostdin", "-ss", &format!("{start:.6}")])
-        .args(match span {
-            Span::Seconds(d) => vec!["-t".to_string(), format!("{d:.6}")],
-            Span::Frames(_) | Span::ToEnd => Vec::new(),
-        })
-        .arg("-i")
-        .arg(&o.input)
-        .args(["-an", "-sn", "-vf", &o.decode_filters(info)])
-        // Frames at exactly the rate the encoder is told: ffmpeg would
-        // otherwise pick the stream's nominal rate, and a variable-rate source
-        // (phones, screen recordings) would come out at another length than
-        // its sound.
-        .args(["-fps_mode", "cfr", "-r", &format!("{fn_}/{fd}")])
-        .args(match span {
-            Span::Frames(n) => vec!["-frames:v".to_string(), n.to_string()],
-            Span::Seconds(_) | Span::ToEnd => Vec::new(),
-        })
-        .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .context("cannot start the ffmpeg decoder")?;
+    let mut dec = o.start_decoder(info, start, span)?;
     let mut enc = Command::new(&o.tools.ffmpeg)
         .args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24"])
         .args([
@@ -793,7 +913,8 @@ fn run_chunk(
 
     let smoother = (o.smooth > 0).then(|| Smoother::new(w, h, s, o.smooth));
     let begun = Instant::now();
-    let out = dec.stdout.take().context("no decoder output")?;
+    let out = dec.last_mut().and_then(|c| c.stdout.take());
+    let out = out.context("no decoder output")?;
     let mut sink = enc.stdin.take().context("no encoder input")?;
     let mut frames = 0u64;
     let mut encoder_gone = false;
@@ -842,7 +963,7 @@ fn run_chunk(
     });
     drop(sink);
     if STOP.load(Ordering::Relaxed) {
-        kill(&mut [&mut dec, &mut enc]);
+        kill(&mut dec.iter_mut().chain([&mut enc]).collect::<Vec<_>>());
         let _ = std::fs::remove_file(part);
         return Err(Stopped {
             chunks_done: 0,
@@ -851,18 +972,27 @@ fn run_chunk(
         .into());
     }
     if let Err(e) = worked {
-        kill(&mut [&mut dec, &mut enc]);
+        kill(&mut dec.iter_mut().chain([&mut enc]).collect::<Vec<_>>());
         return Err(e);
     }
     if encoder_gone {
-        kill(&mut [&mut dec]);
+        kill(&mut dec.iter_mut().collect::<Vec<_>>());
         let e = enc.wait()?;
         bail!("the ffmpeg encoder failed ({e})");
     }
-    let d = dec.wait()?;
+    let d = dec
+        .iter_mut()
+        .map(Child::wait)
+        .collect::<std::io::Result<Vec<_>>>()?;
     let e = enc.wait()?;
-    if !d.success() {
-        bail!("the ffmpeg decoder failed ({d})");
+    // One that fails takes those before it along, so the last is the cause.
+    if let Some(i) = d.iter().rposition(|d| !d.success()) {
+        let who = if i == 1 {
+            "QTGMC"
+        } else {
+            "the ffmpeg decoder"
+        };
+        bail!("{who} failed ({})", d[i]);
     }
     if !e.success() {
         bail!("the ffmpeg encoder failed ({e})");
@@ -1267,6 +1397,7 @@ mod tests {
             denoise: Denoise::Medium,
             deinterlace: Deinterlace::Auto,
             double_rate: false,
+            qtgmc: None,
             codec: Codec::H265,
             on_gpu: false,
             crf: None,

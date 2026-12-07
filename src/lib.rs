@@ -15,6 +15,7 @@ pub mod noise;
 pub mod onnx;
 pub mod options;
 pub mod photo;
+pub mod qtgmc;
 #[cfg(feature = "server")]
 pub mod server;
 pub mod shrink;

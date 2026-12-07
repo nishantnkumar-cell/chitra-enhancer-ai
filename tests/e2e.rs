@@ -211,6 +211,7 @@ fn a_temporal_stage_keeps_every_frame_of_every_chunk() {
         denoise: video::Denoise::Off,
         deinterlace: video::Deinterlace::Off,
         double_rate: false,
+        qtgmc: None,
         codec: video::Codec::H264,
         on_gpu: false,
         crf: Some(20),

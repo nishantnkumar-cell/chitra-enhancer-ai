@@ -118,6 +118,9 @@ pub fn summary(step: Step, s: &Settings, picture: bool) -> String {
                 "off" => "As it is".to_string(),
                 _ => "Deinterlace if needed".to_string(),
             }];
+            if s.deinterlacer == "qtgmc" && s.deinterlace != "off" {
+                v.push("QTGMC".into());
+            }
             if s.double_rate && s.deinterlace != "off" {
                 v.push("full motion".into());
             }

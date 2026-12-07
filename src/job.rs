@@ -21,6 +21,8 @@ pub struct Settings {
     pub denoise: String,
     /// "auto", "on", "off"
     pub deinterlace: String,
+    /// "auto", "bwdif" or "qtgmc".
+    pub deinterlacer: String,
     pub codec: String,
     /// "auto", "gpu", "cpu"
     pub encoder: String,
@@ -76,6 +78,7 @@ impl Default for Settings {
             sigma: None,
             denoise: "medium".into(),
             deinterlace: "auto".into(),
+            deinterlacer: "auto".into(),
             codec: "h265".into(),
             encoder: "auto".into(),
             grain: None,
@@ -423,6 +426,9 @@ impl Settings {
                 }
             }
             a.extend(["--deinterlace".into(), self.deinterlace.clone()]);
+            if self.deinterlacer != "auto" {
+                a.extend(["--deinterlacer".into(), self.deinterlacer.clone()]);
+            }
             a.extend(["--codec".into(), self.codec.clone()]);
             a.extend(["--encoder".into(), self.encoder.clone()]);
             if let Some(c) = self.crf {
@@ -922,6 +928,9 @@ mod tests {
         let a = s.args();
         assert_eq!(at(&a, "--model").as_deref(), Some("/m/up.onnx"));
         assert_eq!(at(&a, "--deinterlace").as_deref(), Some("on"));
+        assert!(!a.contains(&"--deinterlacer".to_string()));
+        s.deinterlacer = "bwdif".into();
+        assert_eq!(at(&s.args(), "--deinterlacer").as_deref(), Some("bwdif"));
         assert_eq!(at(&a, "--denoise").as_deref(), Some("light"));
         assert_eq!(at(&a, "--grain").as_deref(), Some("0"));
         assert_eq!(at(&a, "--crf").as_deref(), Some("18"));
