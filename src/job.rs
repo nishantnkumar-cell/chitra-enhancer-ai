@@ -22,6 +22,8 @@ pub struct Settings {
     /// "auto", "on", "off"
     pub deinterlace: String,
     pub codec: String,
+    /// "auto", "gpu", "cpu"
+    pub encoder: String,
     pub grain: Option<u32>,
     pub device: String,
     pub vram_gb: usize,
@@ -53,6 +55,10 @@ pub struct Settings {
     pub brighten: u32,
     /// 0..=100: sharpens the enlarged picture.
     pub sharpen: u32,
+    /// 0..=100: how much of the AI model's result is used.
+    pub ai_strength: u32,
+    /// 0..=100: sharpening as part of the AI step.
+    pub ai_sharpen: u32,
 }
 
 impl Default for Settings {
@@ -69,6 +75,7 @@ impl Default for Settings {
             denoise: "medium".into(),
             deinterlace: "auto".into(),
             codec: "h265".into(),
+            encoder: "auto".into(),
             grain: None,
             device: "auto".into(),
             vram_gb: 8,
@@ -87,6 +94,8 @@ impl Default for Settings {
             dehalo: 0,
             brighten: 0,
             sharpen: 0,
+            ai_strength: 100,
+            ai_sharpen: 0,
         }
     }
 }
@@ -271,6 +280,8 @@ impl Settings {
             self.vram_gb.to_string(),
             "--codec".into(),
             self.codec.clone(),
+            "--encoder".into(),
+            self.encoder.clone(),
         ];
         if let Some(t) = self.tile {
             a.extend(["--tile-size".into(), t.to_string()]);
@@ -365,6 +376,12 @@ impl Settings {
         ];
         if let Some(m) = &self.model {
             a.extend(["--model".into(), s(m)]);
+            if self.ai_strength < 100 {
+                a.extend(["--ai-strength".into(), self.ai_strength.to_string()]);
+            }
+            if self.ai_sharpen > 0 {
+                a.extend(["--ai-sharpen".into(), self.ai_sharpen.to_string()]);
+            }
         }
         a.extend(["--device".into(), self.device.clone()]);
         a.extend(["--vram-budget".into(), self.vram_gb.to_string()]);
@@ -403,6 +420,7 @@ impl Settings {
             }
             a.extend(["--deinterlace".into(), self.deinterlace.clone()]);
             a.extend(["--codec".into(), self.codec.clone()]);
+            a.extend(["--encoder".into(), self.encoder.clone()]);
             if let Some(c) = self.crf {
                 a.extend(["--crf".into(), c.to_string()]);
             }
@@ -574,6 +592,26 @@ mod tests {
     }
 
     #[test]
+    fn the_options_of_the_ai_step_are_sent_only_with_a_model() {
+        let mut s = Settings {
+            input: "clip.avi".into(),
+            ai_strength: 70,
+            ai_sharpen: 20,
+            ..Default::default()
+        };
+        s.model = None;
+        assert!(!s.args().join(" ").contains("--ai-"));
+        for input in ["clip.avi", "p.jpg"] {
+            s.input = input.into();
+            s.model = Some("m.onnx".into());
+            let a = s.args().join(" ");
+            assert!(a.contains("--ai-strength 70 --ai-sharpen 20"), "{a}");
+        }
+        (s.ai_strength, s.ai_sharpen) = (100, 0);
+        assert!(!s.args().join(" ").contains("--ai-"));
+    }
+
+    #[test]
     fn stills_parts_and_the_place_of_a_preview_reach_the_command_line() {
         let mut s = Settings {
             input: "clip.avi".into(),
@@ -694,7 +732,9 @@ mod tests {
                 "--deinterlace",
                 "auto",
                 "--codec",
-                "h265"
+                "h265",
+                "--encoder",
+                "auto"
             ]
         );
     }

@@ -94,6 +94,17 @@ pub enum Codec {
     Prores,
 }
 
+/// Who writes the finished video.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum Encoder {
+    /// The graphics card if it can, else the processor.
+    Auto,
+    /// An NVIDIA graphics card: several times faster, somewhat larger files.
+    Gpu,
+    /// The processor: slower, the smallest files for the quality.
+    Cpu,
+}
+
 #[derive(Clone, Debug)]
 pub struct Options {
     pub input: PathBuf,
@@ -104,6 +115,8 @@ pub struct Options {
     /// Keep both fields of interlaced video (twice the frame rate).
     pub double_rate: bool,
     pub codec: Codec,
+    /// Encode on the graphics card (see `choose_encoder`).
+    pub on_gpu: bool,
     pub crf: Option<u32>,
     pub preset: Option<String>,
     pub chunk_secs: f64,
@@ -227,7 +240,7 @@ impl Options {
     }
 
     /// The size of the frames the engine receives: square pixels, even sides.
-    fn frame_size(&self, info: &VideoInfo) -> (usize, usize) {
+    pub fn frame_size(&self, info: &VideoInfo) -> (usize, usize) {
         let (w, h) = self.cropped(info).square_size();
         ((w & !1) as usize, (h & !1) as usize)
     }
@@ -320,7 +333,93 @@ impl Options {
         vec!["-vf".into(), f.join(",")]
     }
 
+    /// The NVENC encoder for the format, its default quality number and how much
+    /// higher its numbers are than the processor encoder's for the same quality
+    /// (VMAF on a restored tape: hevc_nvenc 22 matches x265 18, h264_nvenc 20
+    /// matches x264 16).
+    fn card_encoder(&self) -> Option<(&'static str, u32, u32)> {
+        match self.codec {
+            Codec::H265 => Some(("hevc_nvenc", 18, 4)),
+            Codec::H264 => Some(("h264_nvenc", 16, 4)),
+            Codec::Av1 => Some(("av1_nvenc", 28, 0)),
+            Codec::Prores => None,
+        }
+    }
+
+    fn card_args(&self) -> Option<Vec<String>> {
+        let (name, usual, more) = self.card_encoder()?;
+        let quality = (self.crf.unwrap_or(usual) + more).min(51).to_string();
+        let mut a: Vec<String> = ["-c:v", name, "-preset", "p5", "-tune", "hq"]
+            .map(String::from)
+            .to_vec();
+        // Without a high limit the card's own one (about 10 Mbit/s for HD)
+        // overrules the quality asked for.
+        for v in [
+            "-rc", "vbr", "-b:v", "0", "-maxrate", "400M", "-bufsize", "800M",
+        ] {
+            a.push(v.into());
+        }
+        a.extend(["-cq".into(), quality]);
+        for v in ["-spatial-aq", "1", "-temporal-aq", "1", "-pix_fmt"] {
+            a.push(v.into());
+        }
+        a.push(match self.codec {
+            Codec::H264 => "yuv420p".into(),
+            _ => "p010le".into(),
+        });
+        Some(a)
+    }
+
+    /// Decides whether the graphics card encodes, by having it encode a few empty
+    /// frames of the real size: a card, its driver and ffmpeg all have a say.
+    pub fn choose_encoder(&mut self, want: Encoder, w: usize, h: usize) -> Result<()> {
+        self.on_gpu = false;
+        if want == Encoder::Cpu {
+            return Ok(());
+        }
+        let name = self.codec.to_possible_value();
+        let name = name.as_ref().map_or("this format", |v| v.get_name());
+        // An encoder preset is one of the processor encoder's.
+        let works = match self.card_args() {
+            Some(args) if self.preset.is_none() => Command::new(&self.tools.ffmpeg)
+                .args(["-v", "quiet", "-nostdin", "-f", "lavfi", "-i"])
+                .arg(format!("color=s={w}x{h}:r=25"))
+                .args(["-frames:v", "5"])
+                .args(args)
+                .args(["-f", "null", "-"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success()),
+            _ => false,
+        };
+        if !works && want == Encoder::Gpu {
+            bail!(
+                "the graphics card cannot encode {name} at {w}x{h} here \
+                 (it needs an NVIDIA card, its driver, an ffmpeg with NVENC, and no --preset); \
+                 use --encoder cpu or auto"
+            );
+        }
+        self.on_gpu = works;
+        Ok(())
+    }
+
+    /// For the log.
+    pub fn describe_encoder(&self) -> &'static str {
+        if self.on_gpu {
+            "graphics card"
+        } else {
+            "processor"
+        }
+    }
+
     fn codec_args(&self) -> Vec<String> {
+        if self.on_gpu
+            && let Some(args) = self.card_args()
+        {
+            return args;
+        }
         let s = |v: &str| v.to_string();
         match self.codec {
             Codec::H264 => vec![
@@ -374,12 +473,13 @@ impl Options {
         temporal: Option<&dyn Temporal>,
     ) -> String {
         format!(
-            "v4|{}|{:?}|{:?}|{}|{:?}|{:?}|{:?}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{}",
+            "v4|{}|{:?}|{:?}|{}|{:?}{}|{:?}|{:?}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{}",
             self.input.display(),
             self.denoise,
             self.deinterlace,
             self.double_rate,
             self.codec,
+            if self.on_gpu { " gpu" } else { "" },
             self.crf,
             self.preset,
             self.chunk_secs,
@@ -1066,6 +1166,7 @@ mod tests {
             deinterlace: Deinterlace::Auto,
             double_rate: false,
             codec: Codec::H265,
+            on_gpu: false,
             crf: None,
             preset: None,
             chunk_secs: 20.0,
@@ -1094,6 +1195,28 @@ mod tests {
             has_audio: true,
             frames: None,
         }
+    }
+
+    #[test]
+    fn the_card_gets_its_own_quality_numbers_and_never_prores() {
+        let mut o = opts();
+        o.on_gpu = true;
+        let line = |o: &Options| o.codec_args().join(" ");
+        assert!(line(&o).contains("hevc_nvenc") && line(&o).contains("-cq 22 "));
+        o.crf = Some(50);
+        assert!(line(&o).contains("-cq 51 "));
+        o.crf = None;
+        o.codec = Codec::H264;
+        assert!(line(&o).contains("-cq 20 ") && line(&o).ends_with("yuv420p"));
+        o.codec = Codec::Prores;
+        assert!(line(&o).contains("prores_ks"));
+        // ProRes is not encoded by the card: auto falls back, gpu says so.
+        o.choose_encoder(Encoder::Auto, 64, 64).unwrap();
+        assert!(!o.on_gpu);
+        assert!(o.choose_encoder(Encoder::Gpu, 64, 64).is_err());
+        o.codec = Codec::H265;
+        o.choose_encoder(Encoder::Cpu, 64, 64).unwrap();
+        assert!(line(&o).contains("libx265"));
     }
 
     #[test]

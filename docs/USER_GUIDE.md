@@ -117,12 +117,16 @@ chitra-enhance -i wedding.iso -o wedding/ --title all   # every title, into a fo
 | Simple denoise | `--denoise off/light/medium/strong` | Raise it only if the picture is visibly grainy. Too much looks painted. |
 | Five-frame AI denoising | `--temporal-model`, `--temporal-sigma` | For heavy grain. *Measure now* sets the noise level; lower it if detail disappears. |
 | AI upscaler | `--model`, `--scale` | Sharper edges when enlarging. Far slower without a graphics card. |
+| AI strength | `--ai-strength 0-100` | Below 100 a plain enlargement is mixed in, for a result closer to the original. |
+| Sharpen during AI | `--ai-sharpen 0-100` | Makes edges steeper without bright outlines. Costs almost no time on a graphics card. |
+| Sharpen | `--sharpen 0-100` | The same idea after the AI step. Use one of the two. |
 | Film grain | `--grain 0-30` | A little (about 3) stops cleaned video looking plastic. |
 | Cut black edges | `--crop L:R:T:B` | Removes the black strips at the sides. |
 | Soften edge outlines | `--dehalo 0-100` | For bright rims around dark objects. About 40; higher turns soft. |
 | Line up colour | `--colour-align BLUE:RED` | For colour spilling above or below objects, common on tape. |
 | Correct a colour cast | `--colour-shift BLUE:RED` | If whites look tinted. Not applied automatically: check with a preview. |
 | Video quality | `--crf` | Lower is better and bigger. 18 is very good. |
+| Encode on | `--encoder auto/gpu/cpu` | *auto* uses an NVIDIA graphics card when it can. *cpu* makes somewhat smaller files and is slower. |
 | Video format | `--codec h265/h264/av1/prores` | *h264* plays on the oldest devices. |
 
 ## 6. How long it takes

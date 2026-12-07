@@ -24,6 +24,7 @@ use ort::value::{Tensor, TensorElementType, ValueType};
 use rayon::prelude::*;
 
 use crate::engine::Engine;
+use crate::finish::Finish;
 use crate::infer::{
     BLOCK, byte, chw_from_rgb8, denoiser_tile_for_budget, from_chw, overlap_for, plane_from_rgb8,
     rgb8_from_chw, rgb8_from_plane, smaller_tile, tile_for_budget, to_chw,
@@ -176,8 +177,8 @@ pub struct OnnxEngine {
     tile: usize,
     in_name: String,
     out_name: String,
-    /// The model's own scale, when its result is shrunk inside it.
-    shrunk_from: Option<usize>,
+    /// The model's own scale and the adjustments, when it was changed to make them.
+    changed: Option<(usize, Finish)>,
 }
 
 /// What ONNX Runtime calls the TensorRT RTX plugin.
@@ -374,7 +375,7 @@ impl OnnxEngine {
             ),
             in_name,
             out_name,
-            shrunk_from: None,
+            changed: None,
         };
         e.scale = e.probe()?;
         Ok(e)
@@ -393,19 +394,22 @@ impl OnnxEngine {
         Ok(out.w / 16)
     }
 
-    /// For a result `target` times the input from a model that makes twice
-    /// that: shrinks inside the model, so the card does it and a quarter of
-    /// the data comes back (about a quarter faster in testing). Does nothing
-    /// on the processor, or if the model cannot be changed this way.
-    pub fn shrink_to(&mut self, target: usize) {
-        if self.model.provider != "CPU" {
-            self.shrink_anywhere(target);
-        }
+    /// For a result `target` times the input, adjusted as `finish` says: makes
+    /// the changes inside the model where it can, so the card does them and
+    /// less data comes back (shrinking: about a quarter faster in testing).
+    /// Returns whether `finish` is taken care of. On the processor, or if the
+    /// model cannot be changed this way, nothing is done.
+    pub fn adjust(&mut self, target: usize, finish: Finish) -> bool {
+        self.model.provider != "CPU" && self.adjust_anywhere(target, finish)
     }
 
-    /// `shrink_to` on any processor; returns whether the model now shrinks.
-    pub fn shrink_anywhere(&mut self, target: usize) -> bool {
-        if self.shrunk_from.is_some() || self.scale != target * 2 {
+    /// `adjust` on any processor; returns whether the model was changed.
+    pub fn adjust_anywhere(&mut self, target: usize, finish: Finish) -> bool {
+        let halve = self.scale == target * 2;
+        if self.changed.is_some()
+            || !(halve || self.scale == target)
+            || !(halve || !finish.is_nothing())
+        {
             return false;
         }
         let Source::File(path) = &self.model.source else {
@@ -413,7 +417,7 @@ impl OnnxEngine {
         };
         let Some(changed) = std::fs::read(path)
             .ok()
-            .and_then(|bytes| shrink::halve_output(&bytes))
+            .and_then(|bytes| shrink::change_output(&bytes, halve, target, finish))
         else {
             return false;
         };
@@ -421,7 +425,7 @@ impl OnnxEngine {
         self.model.source = Source::Memory(changed.into());
         let works = self.use_current_source().is_ok_and(|scale| scale == target);
         if works {
-            self.shrunk_from = Some(self.scale);
+            self.changed = Some((self.scale, finish));
             self.scale = target;
         } else {
             (self.model.source, self.out_name) = before;
@@ -567,10 +571,17 @@ impl Engine for OnnxEngine {
     }
 
     fn describe(&self) -> String {
-        let scale = match self.shrunk_from {
-            Some(own) => format!("{own}x shrunk to {}x on the card", self.scale),
-            None => format!("{}x", self.scale),
+        let mut scale = match self.changed {
+            Some((own, _)) if own != self.scale => {
+                format!("{own}x shrunk to {}x on the card", self.scale)
+            }
+            _ => format!("{}x", self.scale),
         };
+        if let Some((_, f)) = self.changed
+            && !f.is_nothing()
+        {
+            scale += &format!(", {} on the card", f.describe());
+        }
         format!(
             "{} on {} ({}, {scale}, tiles up to {})",
             self.file,

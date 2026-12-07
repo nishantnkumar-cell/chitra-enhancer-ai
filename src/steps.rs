@@ -154,7 +154,14 @@ pub fn summary(step: Step, s: &Settings, picture: bool) -> String {
                 .model
                 .as_deref()
                 .map_or("No AI".to_string(), |m| model_name(m).0);
-            format!("{name}, {} ×", s.scale)
+            let mut t = format!("{name}, {} ×", s.scale);
+            if s.model.is_some() && s.ai_strength < 100 {
+                t += &format!(", strength {}", s.ai_strength);
+            }
+            if s.model.is_some() && s.ai_sharpen > 0 {
+                t += &format!(", sharpen {}", s.ai_sharpen);
+            }
+            t
         }
         Step::Finish => {
             let mut v = Vec::new();
@@ -276,6 +283,12 @@ mod tests {
         s.model = Some("m/realesr-general-x4v3_fp16.onnx".into());
         s.scale = 2;
         assert_eq!(summary(Step::Convert, &s, true), "Real-ESRGAN, 2 ×");
+        s.ai_strength = 80;
+        s.ai_sharpen = 20;
+        assert_eq!(
+            summary(Step::Convert, &s, true),
+            "Real-ESRGAN, 2 ×, strength 80, sharpen 20"
+        );
         s.double_rate = true;
         s.deinterlace = "off".into();
         assert_eq!(summary(Step::Extract, &s, false), "As it is");

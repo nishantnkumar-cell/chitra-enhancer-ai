@@ -4,9 +4,9 @@ use std::sync::atomic::Ordering;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, ValueEnum};
 
-use chitra_enhance::engine::{Engine, Lanczos, Rescaled};
+use chitra_enhance::engine::{Engine, Lanczos};
 use chitra_enhance::ffmpeg::{self, Tools};
-use chitra_enhance::video::{self, Codec, Deinterlace, Denoise, Options, Stopped};
+use chitra_enhance::video::{self, Codec, Deinterlace, Denoise, Encoder, Options, Stopped};
 use chitra_enhance::{analyze, disc, options};
 
 /// Accepts an empty path (meaning "not given"), which clap's own parser refuses.
@@ -96,6 +96,14 @@ struct Args {
     /// much higher also sharpens leftover noise.
     #[arg(long, default_value_t = 0)]
     sharpen: u32,
+    /// How much of the AI model's result to use, 0..100. Below 100 a plain
+    /// enlargement is mixed in, which looks closer to the original.
+    #[arg(long, default_value_t = 100, requires = "model", value_parser = clap::value_parser!(u32).range(0..=100))]
+    ai_strength: u32,
+    /// Sharpen as part of the AI step, 0..100: makes edges steeper without
+    /// bright outlines. Done on the graphics card. Use this or --sharpen, not both.
+    #[arg(long, default_value_t = 0, requires = "model", value_parser = clap::value_parser!(u32).range(0..=100))]
+    ai_sharpen: u32,
     /// DVD only: show the titles on the disc.
     #[arg(long)]
     list_titles: bool,
@@ -173,6 +181,10 @@ struct Args {
     double_rate: bool,
     #[arg(long, value_enum, default_value_t = Codec::H265)]
     codec: Codec,
+    /// Who encodes the video. The graphics card (NVIDIA) is several times
+    /// faster; the processor makes somewhat smaller files.
+    #[arg(long, value_enum, default_value_t = Encoder::Auto)]
+    encoder: Encoder,
     /// Video quality (lower is better; codec default if not given).
     #[arg(long)]
     crf: Option<u32>,
@@ -534,6 +546,9 @@ fn users_settings(a: &Args) -> chitra_enhance::job::Settings {
     };
     if let Some(c) = name(a.codec.to_possible_value()) {
         s.codec = c;
+    }
+    if let Some(e) = name(a.encoder.to_possible_value()) {
+        s.encoder = e;
     }
     #[cfg(feature = "onnx")]
     if let Some(d) = name(a.device.to_possible_value()) {
@@ -1032,16 +1047,17 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
         },
         if info.has_audio { ", with audio" } else { "" }
     );
-    let o = Options {
-        input: a.input,
-        output: a.output,
+    let mut o = Options {
+        input: a.input.clone(),
+        output: a.output.clone(),
         tools,
         denoise: a.denoise,
         deinterlace: a.deinterlace,
         double_rate: a.double_rate,
         codec: a.codec,
+        on_gpu: false,
         crf: a.crf,
-        preset: a.preset,
+        preset: a.preset.clone(),
         chunk_secs: a.chunk_seconds,
         restart: a.restart,
         keep_work: a.keep_work,
@@ -1057,18 +1073,10 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
         sharpen: a.sharpen,
     };
     o.check_picture(&info)?;
-    let mut engine: Box<dyn Engine> = match &a.model {
-        #[cfg(feature = "onnx")]
-        Some(m) => load_model(m, a.device, a.vram_budget, a.tile_size, a.scale)?,
-        #[cfg(not(feature = "onnx"))]
-        Some(_) => bail!(
-            "this build has no AI model support: rebuild with `cargo build --release --features onnx`"
-        ),
-        None => Box::new(Lanczos::new(a.scale.unwrap_or(2))),
-    };
-    if let Some(t) = a.scale {
-        engine = Rescaled::wrap(engine, t);
-    }
+    let mut engine = make_engine(&a, a.model.as_deref(), false)?;
+    let (w, h) = o.frame_size(&info);
+    let n = engine.scale();
+    o.choose_encoder(a.encoder, w * n, h * n)?;
     let measured = if a.temporal_sigma.is_none()
         && (a.measure_noise || a.temporal_model.is_some() || a.dry_run)
     {
@@ -1122,6 +1130,7 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
         eprintln!("Temporal denoiser: {}", t.describe());
     }
     eprintln!("Engine: {}", engine.describe());
+    eprintln!("Encoding on the {}", o.describe_encoder());
     if a.dry_run {
         return Ok(None);
     }
@@ -1180,19 +1189,39 @@ fn is_photo(p: &std::path::Path) -> bool {
     )
 }
 
-#[cfg(feature = "onnx")]
-fn load_model(
-    m: &std::path::Path,
-    device: chitra_enhance::onnx::Device,
-    vram_gb: usize,
-    tile: Option<usize>,
-    scale: Option<usize>,
-) -> Result<Box<dyn Engine>> {
-    let mut e = chitra_enhance::onnx::OnnxEngine::load(m, device, vram_gb * 1024, tile)?;
-    if let Some(target) = scale {
-        e.shrink_to(target);
+/// What enlarges the picture: the model with the adjustments asked for, or a
+/// plain resize.
+fn make_engine(a: &Args, model: Option<&std::path::Path>, photo: bool) -> Result<Box<dyn Engine>> {
+    let Some(model) = model else {
+        return Ok(Box::new(Lanczos::new(a.scale.unwrap_or(2))));
+    };
+    #[cfg(feature = "onnx")]
+    {
+        use chitra_enhance::engine::Rescaled;
+        use chitra_enhance::finish::{Finish, Finished};
+        let finish = Finish {
+            strength: a.ai_strength,
+            sharpen: a.ai_sharpen,
+        };
+        let memory = a.vram_budget * 1024;
+        let mut e = chitra_enhance::onnx::OnnxEngine::load(model, a.device, memory, a.tile_size)?;
+        let target = a.scale.unwrap_or(e.scale());
+        // Photos are adjusted afterwards, at full precision.
+        let done = !photo && e.adjust(target, finish);
+        let engine = Rescaled::wrap(Box::new(e), target);
+        Ok(if done {
+            engine
+        } else {
+            Finished::wrap(engine, finish)
+        })
     }
-    Ok(Box::new(e))
+    #[cfg(not(feature = "onnx"))]
+    {
+        let _ = (model, photo, a.ai_strength, a.ai_sharpen);
+        bail!(
+            "this build has no AI model support: rebuild with `cargo build --release --features onnx`"
+        )
+    }
 }
 
 fn photo_mode(a: &Args) -> Result<()> {
@@ -1218,19 +1247,7 @@ fn photo_mode(a: &Args) -> Result<()> {
             model = Some(m.clone());
         }
     }
-    let mut engine: Box<dyn Engine> = match &model {
-        #[cfg(feature = "onnx")]
-        // Photos are resized afterwards, at full precision.
-        Some(m) => load_model(m, a.device, a.vram_budget, a.tile_size, None)?,
-        #[cfg(not(feature = "onnx"))]
-        Some(_) => bail!(
-            "this build has no AI model support: rebuild with `cargo build --release --features onnx`"
-        ),
-        None => Box::new(Lanczos::new(a.scale.unwrap_or(2))),
-    };
-    if let Some(t) = a.scale {
-        engine = Rescaled::wrap(engine, t);
-    }
+    let mut engine = make_engine(a, model.as_deref(), true)?;
     eprintln!("Engine: {}", engine.describe());
     let o = photo::Options {
         input: a.input.clone(),
