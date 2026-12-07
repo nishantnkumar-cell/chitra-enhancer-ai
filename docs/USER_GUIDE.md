@@ -39,25 +39,45 @@ format first only loses detail.
 
 ## 3. The easy way: the window
 
-1. Choose your video or DVD.
-2. Press **Find the 3 best options**. The program restores a few seconds in three
-   ways on your computer, shows them side by side, and says how long the whole
-   video would take with each. Play the samples, then press **Use these
-   settings** on the one you like and go to step 5. The *suggested* mark comes
-   from measurements of your video; it cannot judge which looks best, so trust
-   your eyes. The slider beside **Preview** sets the sample length (1 to 30 s).
+**Video** and **Picture** at the top switch between two screens. On both, the steps
+are on the left in the order they happen, the options of the chosen step are on
+the right, and the original and the result are in the middle. **Light** or **Dark**
+changes the look; **Settings** holds the hardware options.
 
-Or set things up yourself:
+### A video
 
-2. Press **Analyse and suggest settings**. The program looks at a few places and
-   fills in the settings, saying why.
-3. Press **Preview 5 s**. You get a before and after picture and a short clip. The
-   log also says how long the whole video would take.
+1. Press **Open video** (or drop a file on the window). For a disc or a folder use
+   **DVD or folder**; the title is chosen in the *Extract* step.
+2. The program looks at a few places and lists what it suggests on the left. Press
+   **Use suggestions** to fill them in. Nothing changes until you do.
+3. Move the slider under the picture to a scene you care about and press
+   **Preview**. Drag the line to compare the original with the result; **Play
+   clip** opens the few seconds in your player. It also says how long the whole
+   video would take. The number beside Preview is its length (1 to 30 s).
 4. Change anything you like and preview again.
 5. Press **Start**. **Stop** keeps what is finished; **Continue** carries on.
 
+Not sure what looks best? **Compare 3 ways** restores a short sample in three ways
+on your computer, shows them side by side, and says how long the whole video would
+take with each. Press **Use these settings** on the one you like. The *suggested*
+mark comes from measurements of your video; it cannot judge which looks best, so
+trust your eyes.
+
 The result is saved next to the original as `name-enhanced.mp4`. For a DVD drive
 or disc folder it goes to your home folder.
+
+### Pictures
+
+1. Press **Add pictures** or **Add a folder**, or drop pictures on the window.
+2. Click the part you want to judge and press **Try this part**. Only that part is
+   enhanced, so it is quick. Drag the line to compare.
+3. Press **Enhance all**, or **Only this one**. A tick marks each finished picture.
+
+Results go next to the originals as `name-enhanced.jxl`, or into `folder-enhanced`
+when you added a folder; the *Save* step changes the format and the place. Pictures
+that were done before are left out unless **Replace earlier results** is ticked.
+
+**Details** at the bottom shows the matching command and what the program says.
 
 ## 4. The same from the command line
 
@@ -66,7 +86,9 @@ chitra-enhance -i tape.mp4 --analyze
 ```
 
 This prints suggested settings and a ready-made command. Add `--preview 5` to that
-command to try it first, then run it without.
+command to try it first, then run it without. The preview is from the middle;
+`--preview-at 90` starts it 90 seconds in. For a photo, `--part 800:600:640:480`
+(left, top, width, height) enhances only that part.
 
 To compare three ways of restoring it:
 
@@ -95,12 +117,16 @@ chitra-enhance -i wedding.iso -o wedding/ --title all   # every title, into a fo
 | Simple denoise | `--denoise off/light/medium/strong` | Raise it only if the picture is visibly grainy. Too much looks painted. |
 | Five-frame AI denoising | `--temporal-model`, `--temporal-sigma` | For heavy grain. *Measure now* sets the noise level; lower it if detail disappears. |
 | AI upscaler | `--model`, `--scale` | Sharper edges when enlarging. Far slower without a graphics card. |
+| AI strength | `--ai-strength 0-100` | Below 100 a plain enlargement is mixed in, for a result closer to the original. |
+| Sharpen during AI | `--ai-sharpen 0-100` | Makes edges steeper without bright outlines. Costs almost no time on a graphics card. |
+| Sharpen | `--sharpen 0-100` | The same idea after the AI step. Use one of the two. |
 | Film grain | `--grain 0-30` | A little (about 3) stops cleaned video looking plastic. |
 | Cut black edges | `--crop L:R:T:B` | Removes the black strips at the sides. |
 | Soften edge outlines | `--dehalo 0-100` | For bright rims around dark objects. About 40; higher turns soft. |
 | Line up colour | `--colour-align BLUE:RED` | For colour spilling above or below objects, common on tape. |
 | Correct a colour cast | `--colour-shift BLUE:RED` | If whites look tinted. Not applied automatically: check with a preview. |
 | Video quality | `--crf` | Lower is better and bigger. 18 is very good. |
+| Encode on | `--encoder auto/gpu/cpu` | *auto* uses an NVIDIA graphics card when it can. *cpu* makes somewhat smaller files and is slower. |
 | Video format | `--codec h265/h264/av1/prores` | *h264* plays on the oldest devices. |
 
 ## 6. How long it takes
@@ -139,7 +165,7 @@ not part of this program. To use it, put these files together in one new folder
    [CUDA runtime package](https://pypi.org/project/nvidia-cuda-runtime-cu12/#files)
    (the `win_amd64` file).
 
-Then set `ORT_DYLIB_PATH` (in the window: **ONNX Runtime library**) to that
+Then set `ORT_DYLIB_PATH` (in the window: **Settings**, **ONNX Runtime library**) to that
 `onnxruntime.dll`. The program finds the plugin beside it and uses it; the log
 says `on TensorRT`. This runtime has no DirectML, so a model TensorRT cannot run
 falls back to the processor: go back to your DirectML runtime for such a model.
@@ -230,7 +256,7 @@ on GitHub. Please do not attach private footage.
 
 ## 11. Licence
 
-Free software (AGPL-3.0-or-later) with no warranty. **About** in the window, or
+Free software (AGPL-3.0-or-later) with no warranty. **Settings**, **About and licence** in the window, or
 `chitra-enhance licences`, shows the notice. Your pictures and videos remain
 yours.
 

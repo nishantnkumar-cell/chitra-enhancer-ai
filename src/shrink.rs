@@ -1,13 +1,16 @@
-//! Shrinks an upscaling model's result to half size inside the model, so a 4x
-//! model asked for a 2x picture does the shrinking on the graphics card and
-//! only a quarter of the data has to come back.
+//! Adds steps to the end of an upscaling model, so that the graphics card does
+//! them: shrinking the result to half size (a 4x model asked for a 2x picture;
+//! only a quarter of the data has to come back), mixing in a plain enlargement,
+//! and sharpening (see `finish`).
 //!
-//! The filter is the Lanczos-3 the program otherwise applies afterwards,
+//! The shrinking filter is the Lanczos-3 the program otherwise applies afterwards,
 //! written as two convolutions added to the end of the ONNX graph (after
 //! clipping to black..white). An ONNX file
 //! is a protobuf message; only the few fields involved are read here, and
 //! everything else is copied byte for byte. Anything unexpected means "leave the
 //! model alone".
+
+use crate::finish::{self, Finish};
 
 /// ONNX's numbers for the element types used.
 const FLOAT: u64 = 1;
@@ -171,19 +174,36 @@ fn tensor(name: &str, kind: u64, dims: &[u64], raw: &[u8]) -> Vec<u8> {
     })
 }
 
+fn lanczos(x: f64) -> f64 {
+    if x == 0.0 {
+        return 1.0;
+    }
+    if x.abs() >= 3.0 {
+        return 0.0;
+    }
+    let p = std::f64::consts::PI * x;
+    3.0 * p.sin() * (p / 3.0).sin() / (p * p)
+}
+
+/// Weights for enlarging `n` times: what each input sample adds to the output
+/// samples around it. Every output sample gets 1 in all.
+fn spread(n: usize) -> Vec<f32> {
+    let len = 6 * n - n % 2;
+    let middle = (len - 1) as f64 / 2.0;
+    let raw: Vec<f64> = (0..len)
+        .map(|i| lanczos((i as f64 - middle) / n as f64))
+        .collect();
+    (0..len)
+        .map(|i| {
+            let all: f64 = raw.iter().skip(i % n).step_by(n).sum();
+            (raw[i] / all) as f32
+        })
+        .collect()
+}
+
 /// Weights for halving: output sample `i` sits at input position `2i + 0.5`
 /// and the filter is stretched to twice its width.
 fn taps() -> [f32; TAPS] {
-    let lanczos = |x: f64| {
-        if x == 0.0 {
-            return 1.0;
-        }
-        if x.abs() >= 3.0 {
-            return 0.0;
-        }
-        let p = std::f64::consts::PI * x;
-        3.0 * p.sin() * (p / 3.0).sin() / (p * p)
-    };
     let raw: [f64; TAPS] = std::array::from_fn(|j| lanczos((j as f64 - 5.5) / 2.0));
     let sum: f64 = raw.iter().sum();
     raw.map(|w| (w / sum) as f32)
@@ -205,24 +225,155 @@ fn half_bits(v: f32) -> u16 {
     sign | rounded as u16
 }
 
-/// The three filter weights for one direction, once for each colour.
-fn kernel(name: &str, kind: u64, dims: [u64; 4]) -> Vec<u8> {
-    let mut raw = Vec::new();
-    for _ in 0..3 {
-        for w in taps() {
-            if kind == FLOAT16 {
-                raw.extend(half_bits(w).to_le_bytes());
-            } else {
-                raw.extend(w.to_le_bytes());
-            }
-        }
-    }
-    tensor(name, kind, &dims, &raw)
+fn floats(name: &str, kind: u64, dims: &[u64], values: &[f32]) -> Vec<u8> {
+    let raw: Vec<u8> = if kind == FLOAT16 {
+        let bits = values.iter().map(|&v| half_bits(v));
+        bits.flat_map(u16::to_le_bytes).collect()
+    } else {
+        values.iter().flat_map(|v| v.to_le_bytes()).collect()
+    };
+    tensor(name, kind, dims, &raw)
 }
 
-/// `model` with its one picture output shrunk to half the width and height, or
-/// None if it is not a model this can safely be done to.
-pub fn halve_output(model: &[u8]) -> Option<Vec<u8>> {
+/// Steps and weights being added to a graph, all named `chitra_...`.
+struct Added {
+    kind: u64,
+    nodes: Vec<Vec<u8>>,
+    weights: Vec<Vec<u8>>,
+}
+
+impl Added {
+    fn values(&mut self, name: &str, dims: &[u64], values: &[f32]) -> String {
+        let name = format!("chitra_{name}");
+        self.weights.push(floats(&name, self.kind, dims, values));
+        name
+    }
+
+    /// The same weights once for each colour.
+    fn kernel(&mut self, name: &str, dims: [u64; 4], one: &[f32]) -> String {
+        self.values(name, &dims, &one.repeat(3))
+    }
+
+    fn step(&mut self, op: &str, inputs: &[&str], output: &str, attributes: &[Vec<u8>]) -> String {
+        let output = format!("chitra_{output}");
+        self.nodes.push(node(op, inputs, &output, attributes));
+        output
+    }
+
+    /// The edge samples repeated `by` times outwards on every side.
+    fn pad(&mut self, input: &str, by: i64, output: &str) -> String {
+        let name = format!("chitra_{output}_by");
+        let raw: Vec<u8> = [0, 0, by, by, 0, 0, by, by]
+            .iter()
+            .flat_map(|v: &i64| v.to_le_bytes())
+            .collect();
+        self.weights.push(tensor(&name, INT64, &[8], &raw));
+        self.step("Pad", &[input, &name], output, &[text("mode", "edge")])
+    }
+
+    fn clip(&mut self, input: &str, output: &str) -> String {
+        // The limits are the same each time, under one name each.
+        if !self.nodes.iter().any(|n| contains(n, b"chitra_least")) {
+            self.values("least", &[], &[0.0]);
+            self.values("most", &[], &[1.0]);
+        }
+        self.step("Clip", &[input, "chitra_least", "chitra_most"], output, &[])
+    }
+
+    fn halve(&mut self, input: &str) -> String {
+        let n = TAPS as u64;
+        let across = self.kernel("across", [3, 1, 1, n], &taps());
+        let down = self.kernel("down", [3, 1, n, 1], &taps());
+        let padded = self.pad(input, 5, "padded");
+        let how = |stride: [u64; 2], size: [u64; 2]| {
+            [
+                one("group", 3),
+                many("strides", &stride),
+                many("kernel_shape", &size),
+            ]
+        };
+        let narrow = self.step("Conv", &[&padded, &across], "narrow", &how([1, 2], [1, n]));
+        self.step("Conv", &[&narrow, &down], "small", &how([2, 1], [n, 1]))
+    }
+
+    /// `input` (the model's own input) enlarged `n` times without AI.
+    fn enlarge(&mut self, input: &str, n: usize) -> String {
+        if n == 1 {
+            return input.to_string();
+        }
+        let weights = spread(n);
+        let (len, n) = (weights.len() as u64, n as u64);
+        let wide = self.kernel("wider", [3, 1, 1, len], &weights);
+        let high = self.kernel("higher", [3, 1, len, 1], &weights);
+        let padded = self.pad(input, 3, "around");
+        // What the filter spreads past the edge, and the padding, is cut off.
+        let cut = (len - n) / 2 + 3 * n;
+        let how = |stride: [u64; 2], size: [u64; 2], cut: [u64; 4]| {
+            [
+                one("group", 3),
+                many("strides", &stride),
+                many("kernel_shape", &size),
+                many("pads", &cut),
+            ]
+        };
+        let a = how([1, n], [1, len], [0, cut, 0, cut]);
+        let b = how([n, 1], [len, 1], [cut, 0, cut, 0]);
+        let wider = self.step("ConvTranspose", &[&padded, &wide], "plain_wide", &a);
+        let plain = self.step("ConvTranspose", &[&wider, &high], "plain", &b);
+        self.clip(&plain, "plain_clipped")
+    }
+
+    fn mix(&mut self, ai: &str, plain: &str, share: f32) -> String {
+        let a = self.values("share", &[], &[share]);
+        let b = self.values("rest", &[], &[1.0 - share]);
+        let ai = self.step("Mul", &[ai, &a], "ai_share", &[]);
+        let plain = self.step("Mul", &[plain, &b], "plain_share", &[]);
+        self.step("Add", &[&ai, &plain], "mixed", &[])
+    }
+
+    fn sharpen(&mut self, input: &str, amount: f32) -> String {
+        // One filter gives, for every colour, how much brighter the pixel is
+        // than its neighbourhood, times `amount`.
+        let bell = finish::blur();
+        let mut k = Vec::new();
+        for _ in 0..3 {
+            for share in finish::BRIGHTNESS {
+                for (y, a) in bell.iter().enumerate() {
+                    for (x, b) in bell.iter().enumerate() {
+                        let middle = (x, y) == (finish::REACH, finish::REACH);
+                        k.push(amount * share * (f32::from(u8::from(middle)) - a * b));
+                    }
+                }
+            }
+        }
+        let n = finish::WIDTH as u64;
+        let k = self.values("raise", &[3, 3, n, n], &k);
+        let padded = self.pad(input, finish::REACH as i64, "near");
+        let size = [many("kernel_shape", &[n, n])];
+        let more = self.step("Conv", &[&padded, &k], "more", &size);
+        let raised = self.step("Add", &[input, &more], "raised", &[]);
+        // Never beyond the neighbours.
+        let pool = [many("kernel_shape", &[3, 3]), many("pads", &[1, 1, 1, 1])];
+        let high = self.step("MaxPool", &[input], "high", &pool);
+        let negative = self.step("Neg", &[input], "negative", &[]);
+        let low = self.step("MaxPool", &[&negative], "low_negative", &pool);
+        let low = self.step("Neg", &[&low], "low", &[]);
+        let raised = self.step("Min", &[&raised, &high], "not_above", &[]);
+        self.step("Max", &[&raised, &low], "sharp", &[])
+    }
+}
+
+fn contains(all: &[u8], part: &[u8]) -> bool {
+    all.windows(part.len()).any(|w| w == part)
+}
+
+/// The model with its result adjusted: halved if `halve`, then `finish` applied.
+/// `scale` is how much larger than the input the adjusted result is. None if
+/// the model cannot be changed this way.
+pub fn change_output(model: &[u8], halve: bool, scale: usize, finish: Finish) -> Option<Vec<u8>> {
+    if !(1..=8).contains(&scale) {
+        return None;
+    }
     let top = fields(model)?;
     // The default operator set (an empty domain) must be new enough.
     let opset = top
@@ -257,50 +408,43 @@ pub fn halve_output(model: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
 
-    let name = |s: &str| format!("chitra_shrink_{s}");
-    let (pads, across, down) = (name("pads"), name("across"), name("down"));
-    let (padded, narrow, result) = (name("padded"), name("narrow"), name("out"));
-    let (least, most, clipped) = (name("least"), name("most"), name("clipped"));
-    let convolve = |input: &str, weights: &str, output: &str, stride: [u64; 2], size: [u64; 2]| {
-        node(
-            "Conv",
-            &[input, weights],
-            output,
-            &[
-                one("group", 3),
-                many("strides", &stride),
-                many("kernel_shape", &size),
-            ],
-        )
+    let mut add = Added {
+        kind,
+        nodes: vec![],
+        weights: vec![],
     };
-    let nodes = [
-        // A model may overshoot black and white; cut that off first, as the
-        // program does when it shrinks the picture itself.
-        node("Clip", &[old, &least, &most], &clipped, &[]),
-        // The edge samples repeat outwards, 5 on every side.
-        node("Pad", &[&clipped, &pads], &padded, &[text("mode", "edge")]),
-        convolve(&padded, &across, &narrow, [1, 2], [1, TAPS as u64]),
-        convolve(&narrow, &down, &result, [2, 1], [TAPS as u64, 1]),
-    ];
-    let pad_values: Vec<u8> = [0i64, 0, 5, 5, 0, 0, 5, 5]
-        .iter()
-        .flat_map(|v| v.to_le_bytes())
-        .collect();
-    let limit = |name: &str, v: f32| {
-        let raw = if kind == FLOAT16 {
-            half_bits(v).to_le_bytes().to_vec()
-        } else {
-            v.to_le_bytes().to_vec()
-        };
-        tensor(name, kind, &[], &raw)
-    };
-    let weights = [
-        limit(&least, 0.0),
-        limit(&most, 1.0),
-        tensor(&pads, INT64, &[8], &pad_values),
-        kernel(&across, kind, [3, 1, 1, TAPS as u64]),
-        kernel(&down, kind, [3, 1, TAPS as u64, 1]),
-    ];
+    // A model may overshoot black and white; cut that off first, as the
+    // program does when it adjusts the picture itself.
+    let mut result = add.clip(old, "clipped");
+    if halve {
+        result = add.halve(&result);
+    }
+    if finish.strength < 100 {
+        // The input is the one that is not a stored weight.
+        let stored: Vec<&[u8]> = graph
+            .iter()
+            .filter(|f| f.number == 5)
+            .filter_map(|f| match f.value {
+                Value::Bytes(b) => fields(b).and_then(|t| bytes_of(&t, 8)),
+                _ => None,
+            })
+            .collect();
+        let input = graph.iter().filter(|f| f.number == 11).find_map(|f| {
+            let Value::Bytes(b) = f.value else {
+                return None;
+            };
+            bytes_of(&fields(b)?, 1).filter(|n| !stored.contains(n))
+        })?;
+        let plain = add.enlarge(std::str::from_utf8(input).ok()?, scale);
+        if halve {
+            // The shrinking filter overshoots a little, too.
+            result = add.clip(&result, "small_clipped");
+        }
+        result = add.mix(&result, &plain, finish.share());
+    }
+    if finish.sharpen > 0 {
+        result = add.sharpen(&result, finish.amount());
+    }
     let new_output = message(|v| {
         let shape = message(|s| {
             for fixed in [1u64, 3] {
@@ -323,10 +467,10 @@ pub fn halve_output(model: &[u8]) -> Option<Vec<u8>> {
         for f in graph.iter().filter(|f| f.number != 12) {
             g.extend_from_slice(f.whole);
         }
-        for n in &nodes {
+        for n in &add.nodes {
             put_bytes(g, 1, n);
         }
-        for w in &weights {
+        for w in &add.weights {
             put_bytes(g, 5, w);
         }
         put_bytes(g, 12, &new_output);
@@ -346,6 +490,10 @@ pub fn halve_output(model: &[u8]) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
 
+    fn halve_output(model: &[u8]) -> Option<Vec<u8>> {
+        change_output(model, true, 2, Finish::default())
+    }
+
     /// A model with one output of element type `kind`.
     fn model(opset: u64, kind: u64, outputs: usize) -> Vec<u8> {
         let info = message(|v| {
@@ -356,6 +504,7 @@ mod tests {
         let graph = message(|g| {
             put_bytes(g, 1, &node("Identity", &["in"], "picture", &[]));
             put_bytes(g, 2, b"g");
+            put_bytes(g, 11, &message(|v| put_bytes(v, 1, b"in")));
             for _ in 0..outputs {
                 put_bytes(g, 12, &info);
             }
@@ -378,7 +527,7 @@ mod tests {
             let count = |n| graph.iter().filter(|f| f.number == n).count();
             assert_eq!((count(1), count(5), count(12)), (5, 5, 1));
             let out = fields(bytes_of(&graph, 12).unwrap()).unwrap();
-            assert_eq!(bytes_of(&out, 1), Some(&b"chitra_shrink_out"[..]));
+            assert_eq!(bytes_of(&out, 1), Some(&b"chitra_small"[..]));
         }
     }
 
@@ -413,6 +562,35 @@ mod tests {
             assert!((t[i] - t[TAPS - 1 - i]).abs() < 1e-7);
         }
         assert!(t[5] > 0.4 && t[5] == t[6]);
+    }
+
+    #[test]
+    fn enlarging_gives_every_sample_the_same_in_all() {
+        for n in 1..=4 {
+            let k = spread(n);
+            assert_eq!((k.len() - n) % 2, 0);
+            for phase in 0..n {
+                let all: f32 = k.iter().skip(phase).step_by(n).sum();
+                assert!((all - 1.0).abs() < 1e-6, "{n}x, {phase}");
+            }
+        }
+    }
+
+    #[test]
+    fn mixing_needs_the_input_and_sharpening_comes_last() {
+        let f = Finish {
+            strength: 60,
+            sharpen: 30,
+        };
+        let out = |model: &[u8]| {
+            let after = change_output(model, true, 2, f)?;
+            let top = fields(&after)?;
+            let graph = fields(bytes_of(&top, 7)?)?;
+            let out = fields(bytes_of(&graph, 12)?)?;
+            Some(bytes_of(&out, 1)?.to_vec())
+        };
+        assert_eq!(out(&model(17, FLOAT16, 1)).unwrap(), b"chitra_sharp");
+        assert!(change_output(&model(17, FLOAT, 1), false, 0, f).is_none());
     }
 
     #[test]

@@ -1,8 +1,28 @@
 # Licences of the model files
 
 The ONNX files offered by `chitra-enhance models get` are format conversions
-(weights unchanged, FP32 and FP16) of two openly licensed networks. Their
-licences are reproduced here as they require.
+(weights unchanged, FP32 and FP16) of four openly licensed networks. Their
+licences are given here as they require.
+
+## 4x Nomos8k_span_otf_weak
+
+"4x Nomos8k_span_otf_weak" by Helaman, licensed under CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/). Source:
+https://openmodeldb.info/models/4x-Nomos8k-span-otf-weak (the author's ONNX
+files, opset 17, FP16 and FP32, redistributed unchanged:
+`4xNomos8k_span_otf_weak_fp16_opset17.onnx` and
+`4xNomos8k_span_otf_weak_fp32_opset17.onnx`). No changes were made.
+
+## 4x_NERVE_OTF_fidelity ("Natural", the default upscaler)
+
+NERVE by Philip Hofmann, https://huggingface.co/Phips/NERVE, licensed under the Apache License,
+Version 2.0 (full text in `APACHE-2.0.txt`). The model card states
+that the licence covers the code and the trained weights.
+
+Changes made: converted from `4x_NERVE_OTF_fidelity.safetensors` to ONNX with
+`scripts/export_nerve.py`. The trained weights are unchanged in the FP32 file and
+rounded to half precision in the FP16 file. The fixed bicubic enlargement that
+the network adds to its result is written as a convolution.
 
 ## realesr-general-x4v3 (Real-ESRGAN "compact", https://github.com/xinntao/Real-ESRGAN)
 

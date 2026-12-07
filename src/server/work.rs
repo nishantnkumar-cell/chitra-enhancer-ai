@@ -318,6 +318,7 @@ fn enhance(engines: &mut Engines, r: &PhotoRequest) -> Result<(Vec<u8>, photo::S
         output: folder.path().join("result.jxl"),
         jxl_distance: r.distance,
         force: false,
+        part: None,
     };
     let engine = engines.get(r.model.clone(), r.scale)?;
     let summary = photo::run(&options, &r.bytes, engine.as_mut())?;

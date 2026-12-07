@@ -55,8 +55,9 @@ what it measured and suggests. Previews can be 1 to 30 seconds (`--preview`).
 nothing, and suggests settings with the reasons: whether it is interlaced, how much
 noise there really is, whether to use the AI upscaler or five-frame denoiser, and
 the matching command line. It also reports what it can see but not yet correct
-(a possible colour cast, blown-out whites). The window has **Analyse and
-suggest settings**, which fills the settings in; every one can still be changed.
+(a possible colour cast, blown-out whites). The window does this for
+every video you open; **Use suggestions** fills them in, and every one can still be
+changed.
 
 ### Black edges and colour casts
 
@@ -74,6 +75,21 @@ records colour a few lines below the picture, which fringes coloured edges.
 (sideways, where they are strongest); about 40 keeps detail, higher gets soft.
 `--analyze` measures both and suggests them only when it can tell: colour is
 moved only if most places agree.
+
+### Dark footage
+
+`--brighten 0..100` lifts the shadows and middle tones before the picture is
+enlarged, after noise removal (so the noise is not lifted too). Black stays
+black and white stays white, so nothing is blown out. About 20-40 suits dim
+indoor tape; 100 doubles the brightness of a 25% grey. `--analyze` suggests a
+value only for clearly dark footage that is not already blown out. Off by default.
+
+### Sharpening
+
+`--sharpen 0..100` crisps up the enlarged picture with ffmpeg's contrast-adaptive
+sharpening, on the brightness only and before grain is added (so neither colour
+noise nor grain is sharpened). About 20 suits a soft AI upscale such as
+Real-ESRGAN; much higher also sharpens leftover tape noise. Off by default.
 
 ## DVDs
 
@@ -100,23 +116,25 @@ it does, how long the whole video would take, and the command to run it. The
 samples, a before/after still for each and one picture of all three side by side
 go into `tape-options/`. One is marked as suggested from the measurements; which
 looks best is for you to judge. `--preview N` sets the sample length (1 to 30 s,
-default 5). The window has **Find the 3 best options**, with **Use these
+default 5). The window has **Compare 3 ways**, with **Use these
 settings** on each.
 
 ## Trying settings first
 
 `--preview 5` processes only 5 seconds from the middle of the video with your real
 settings and writes the short clip plus a before/after still (`<name>.compare.png`),
-so you can judge noise level, scale and model in seconds. The window has a
-**Preview 5 s** button that shows the still. A preview never overwrites a
+so you can judge noise level, scale and model in seconds. `--preview-at 90` takes
+them from 90 seconds in instead. For a photo, `--part X:Y:W:H` enhances only that
+part. The window has a slider for the place, and shows the original and the result
+with a line to drag between them. A preview never overwrites a
 finished result (the window uses `<name>-preview.mp4`; the command line asks for
 `--force`).
 
 ## Whole folders
 
 `chitra-enhance -i tapes/ -o tapes-enhanced/ ...` processes every photo and video in
-a folder, one after the other, with the same settings (the window has *Choose a
-folder…*). Results land in the output folder as `<name>-enhanced.mp4` (video) or
+a folder, one after the other, with the same settings (in the window:
+*DVD or folder* for videos, *Add a folder* for pictures). Results land in the output folder as `<name>-enhanced.mp4` (video) or
 `.jxl` (photo). A file whose result already exists is skipped, so an interrupted
 batch continues where it stopped (a half-done video resumes inside its own work
 folder); `--force` redoes everything. One bad file is reported and the rest carry
@@ -134,8 +152,9 @@ that also opens videos, DVD images and photos. To uninstall, delete
 
 `cargo build --release --features gui,onnx,server` makes two programs, `chitra-enhance`
 (command line) and `chitra-enhance-gui` (a window; keep them in the same folder).
-Pick a video or photo, tick *Five-frame AI denoising* for camcorder noise, press
-Start. Stop keeps every finished chunk, and Continue picks up where it left off.
+It has a screen for video and one for pictures, in a light or a dark look. The steps
+(extract, transform, convert with AI, finish, save) are listed in order, and each
+shows its own options. Stop keeps every finished chunk, and Continue picks up where it left off.
 The window finds models in `~/.local/share/chitra-enhance/models`
 (`%LOCALAPPDATA%\chitra-enhance\models` on Windows) and shows the exact command
 line it runs, so anything done in the window can be repeated in a script.
@@ -201,18 +220,29 @@ Transparency is not kept.
 
 ## Getting the models
 
-`chitra-enhance models list` shows the models (an AI upscaler and the five-frame
-denoiser, FP16 for GPUs and FP32 for CPUs, about 20 MB in all);
+`chitra-enhance models list` shows the models (three AI upscalers and the five-frame
+denoiser, FP16 for GPUs and FP32 for CPUs, about 35 MB in all);
 `chitra-enhance models get all` downloads them into the models folder
 (`~/.local/share/chitra-enhance/models`, `%LOCALAPPDATA%\chitra-enhance\models`
 on Windows). Each file is checked against a SHA-256 built into the program and
 deleted if it does not match; nothing downloads unless you ask. The window has a
-**Download models** button. The files are format conversions of Real-ESRGAN's
-"compact" model (BSD-3-Clause) and FastDVDnet (MIT); their licences are in
-`docs/MODEL_LICENCES.md`. `scripts/export_*.py` rebuild them from the original
-weights if you prefer to verify them yourself. On a CPU the FP32 file is faster;
-on a GPU use FP16. A 4x model can give a 2x result (`--scale 2`), usually sharper
-than a native 2x model.
+**Download models** button.
+
+The default upscaler, for pictures and video, is **Natural**: 4x NERVE OTF fidelity
+by Philip Hofmann (Apache-2.0). Compared by eye on photos and DVD frames it kept skin
+natural and sharpened without adding streaks. On an RTX 4070 Ti, 300 standard-definition
+frames enlarged 2x took 10.1 s against 8.8 s with Real-ESRGAN compact.
+
+Two more are offered, and are used if Natural has not been downloaded: **4x Nomos8k
+SPAN (weak)** by Helaman (CC BY 4.0, the author's own ONNX files, unchanged), which is
+softer and slightly darkens the picture, and **Real-ESRGAN compact** (BSD-3-Clause),
+which hides more noise but can look waxy. Choose one with
+`--model realesr-general-x4v3_fp16.onnx`. FastDVDnet is MIT.
+
+The licences are in `docs/MODEL_LICENCES.md`. `scripts/export_*.py` rebuild the Natural,
+Real-ESRGAN and FastDVDnet files from the original weights if you prefer to verify them
+yourself. On a CPU the FP32 file is faster; on a GPU use FP16. A 4x model can give a 2x
+result (`--scale 2`), usually sharper than a native 2x model.
 
 ### Your own models
 
@@ -268,7 +298,7 @@ Not covered by it, each under its own terms:
 * **Libraries and fonts built in:** notices in `THIRD_PARTY_LICENCES.txt` in
   every download (made by `scripts/third_party_licences.py`). Each release also
   carries the complete source, libraries included.
-* **AI models:** downloaded separately, BSD-3-Clause and MIT
+* **AI models:** downloaded separately, CC BY 4.0, BSD-3-Clause and MIT
   (`docs/MODEL_LICENCES.md`).
 * **FFmpeg and ONNX Runtime:** separate programs you install yourself.
 * **Your pictures and videos** are yours; the licence does not apply to what the

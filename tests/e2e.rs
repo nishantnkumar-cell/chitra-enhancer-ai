@@ -212,6 +212,7 @@ fn a_temporal_stage_keeps_every_frame_of_every_chunk() {
         deinterlace: video::Deinterlace::Off,
         double_rate: false,
         codec: video::Codec::H264,
+        on_gpu: false,
         crf: Some(20),
         preset: Some("ultrafast".into()),
         chunk_secs: 2.0,
@@ -223,6 +224,8 @@ fn a_temporal_stage_keeps_every_frame_of_every_chunk() {
         colour_shift: None,
         colour_align: None,
         dehalo: 0,
+        brighten: 0,
+        sharpen: 0,
     };
     let mut engine = Lanczos::new(1);
     let mut temporal = Identity;
@@ -630,6 +633,10 @@ fn black_edges_can_be_cut_and_a_preview_estimates_the_whole_job() {
             "-2:3",
             "--dehalo",
             "40",
+            "--brighten",
+            "30",
+            "--sharpen",
+            "20",
         ],
     );
     assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
@@ -643,6 +650,8 @@ fn black_edges_can_be_cut_and_a_preview_estimates_the_whole_job() {
         ["--colour-shift", "90:0"],
         ["--colour-align", "20:0"],
         ["--dehalo", "101"],
+        ["--brighten", "101"],
+        ["--sharpen", "101"],
     ] {
         let r = run(&d.path().join("bad.mp4"), &bad);
         assert!(!r.status.success(), "{bad:?}");
@@ -847,11 +856,77 @@ fn three_options_are_tried_on_a_sample_and_nothing_else_is_touched() {
     assert!(run(&["--force"]).status.success());
 }
 
+#[test]
+fn a_still_shows_the_video_and_a_preview_can_start_anywhere() {
+    if !have_ffmpeg() {
+        eprintln!("ffmpeg not found: skipped");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let clip = d.path().join("clip.mp4");
+    make_clip(&clip);
+    let still = |at: &str, name: &str| {
+        let png = d.path().join(name);
+        let out = bin()
+            .arg("-i")
+            .arg(&clip)
+            .arg("-o")
+            .arg(&png)
+            .args(["--still", at])
+            .output()
+            .unwrap();
+        (out, png)
+    };
+    let (out, png) = still("1", "still.png");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let facts = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(chitra_enhance::job::parse_video)
+        .expect("a VIDEO line");
+    let picture = image::open(&png).unwrap();
+    assert!(facts.seconds > 1.0);
+    assert_eq!(
+        (picture.width(), picture.height()),
+        (facts.width, facts.height)
+    );
+    // Past the end still gives a frame; an existing file and a bad time do not.
+    assert!(still("9999", "late.png").0.status.success());
+    assert!(!still("1", "still.png").0.status.success());
+    assert!(!still("-1", "bad.png").0.status.success());
+    assert!(!still("1", "bad.mp4").0.status.success());
+
+    let preview = |at: &str| {
+        let o = d.path().join("p.mp4");
+        bin()
+            .arg("-i")
+            .arg(&clip)
+            .arg("-o")
+            .arg(&o)
+            .args(["--preview", "1", "--scale", "1", "--denoise", "off"])
+            .args(["--force", "--preview-at", at])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(preview("0"));
+    let first = std::fs::read(d.path().join("p.compare.png")).unwrap();
+    assert!(preview("9999"), "moved back to fit");
+    let last = std::fs::read(d.path().join("p.compare.png")).unwrap();
+    assert!(first != last, "another place in the video");
+    assert!(!preview("nan"));
+}
+
 /// Needs ORT_DYLIB_PATH and CHITRA_TEST_MODEL (a 4x upscaler).
 #[cfg(feature = "onnx")]
 #[test]
 fn shrinking_inside_the_model_matches_shrinking_afterwards() {
     use chitra_enhance::engine::{Engine, Rescaled};
+    use chitra_enhance::finish::{Finish, Finished};
     use chitra_enhance::onnx::{Device, OnnxEngine};
     let (Some(_), Some(model)) = (
         std::env::var_os("ORT_DYLIB_PATH"),
@@ -864,14 +939,25 @@ fn shrinking_inside_the_model_matches_shrinking_afterwards() {
     if load(None).scale() != 4 {
         return;
     }
-    assert!(!load(None).shrink_anywhere(3), "only halving is done");
+    assert!(
+        !load(None).adjust_anywhere(3, Finish::default()),
+        "only halving is done"
+    );
+    let finishes = [(100, 0), (60, 0), (100, 50), (70, 30)]
+        .map(|(strength, sharpen)| Finish { strength, sharpen });
     // One tile, and several with a size that needs padding.
-    for (w, h, tile) in [(70usize, 45usize, None), (150, 90, Some(64))] {
+    for ((w, h, tile), finish) in [(70usize, 45usize, None), (150, 90, Some(64))]
+        .into_iter()
+        .flat_map(|size| finishes.map(|f| (size, f)))
+    {
         let mut inside = load(tile);
-        assert!(inside.shrink_anywhere(2), "the model can be changed");
+        assert!(
+            inside.adjust_anywhere(2, finish),
+            "the model can be changed"
+        );
         assert_eq!(inside.scale(), 2);
         assert!(inside.describe().contains("4x shrunk to 2x"));
-        let mut after = Rescaled::wrap(Box::new(load(tile)), 2);
+        let mut after = Finished::wrap(Rescaled::wrap(Box::new(load(tile)), 2), finish);
         // Slopes and hard edges.
         let picture: Vec<u8> = (0..w * h * 3)
             .map(|i| {
@@ -899,7 +985,7 @@ fn shrinking_inside_the_model_matches_shrinking_afterwards() {
             }
         }
         let psnr = 10.0 * (255.0f64 * 255.0 / (sum / n as f64).max(1e-9)).log10();
-        eprintln!("{w}x{h}: {psnr:.1} dB");
-        assert!(psnr > 45.0, "{w}x{h}: only {psnr:.1} dB alike");
+        eprintln!("{w}x{h} {finish:?}: {psnr:.1} dB");
+        assert!(psnr > 45.0, "{w}x{h} {finish:?}: only {psnr:.1} dB alike");
     }
 }

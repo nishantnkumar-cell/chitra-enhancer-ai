@@ -94,6 +94,17 @@ pub enum Codec {
     Prores,
 }
 
+/// Who writes the finished video.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum Encoder {
+    /// The graphics card if it can, else the processor.
+    Auto,
+    /// An NVIDIA graphics card: several times faster, somewhat larger files.
+    Gpu,
+    /// The processor: slower, the smallest files for the quality.
+    Cpu,
+}
+
 #[derive(Clone, Debug)]
 pub struct Options {
     pub input: PathBuf,
@@ -104,6 +115,8 @@ pub struct Options {
     /// Keep both fields of interlaced video (twice the frame rate).
     pub double_rate: bool,
     pub codec: Codec,
+    /// Encode on the graphics card (see `choose_encoder`).
+    pub on_gpu: bool,
     pub crf: Option<u32>,
     pub preset: Option<String>,
     pub chunk_secs: f64,
@@ -122,6 +135,12 @@ pub struct Options {
     /// How strongly to soften the bright outlines left by a camera's edge
     /// sharpening, 0 (off) to 100.
     pub dehalo: u32,
+    /// How much to brighten the picture by lifting the shadows and middle
+    /// tones, 0 (off) to 100. Black and white stay where they are.
+    pub brighten: u32,
+    /// How much to sharpen the enlarged picture (contrast-adaptive, on the
+    /// brightness only), 0 (off) to 100.
+    pub sharpen: u32,
     /// For tests: stop (as if by Ctrl-C) after this many chunks of this run.
     pub stop_after_chunks: Option<usize>,
 }
@@ -211,11 +230,17 @@ impl Options {
         if self.dehalo > 100 {
             bail!("--dehalo must be 0 to 100");
         }
+        if self.brighten > 100 {
+            bail!("--brighten must be 0 to 100");
+        }
+        if self.sharpen > 100 {
+            bail!("--sharpen must be 0 to 100");
+        }
         Ok(())
     }
 
     /// The size of the frames the engine receives: square pixels, even sides.
-    fn frame_size(&self, info: &VideoInfo) -> (usize, usize) {
+    pub fn frame_size(&self, info: &VideoInfo) -> (usize, usize) {
         let (w, h) = self.cropped(info).square_size();
         ((w & !1) as usize, (h & !1) as usize)
     }
@@ -257,8 +282,12 @@ impl Options {
         // The tape repairs work on separate brightness and colour planes.
         let align = self.colour_align.filter(|&a| a != (0, 0));
         let tint = self.colour_shift.filter(|&t| t != (0, 0));
-        if align.is_some() || tint.is_some() || self.dehalo > 0 {
+        if align.is_some() || tint.is_some() || self.dehalo > 0 || self.brighten > 0 {
             f.push("format=yuv444p".into());
+        }
+        // After denoising, so the noise is not lifted along with the shadows.
+        if self.brighten > 0 {
+            f.push(brighten_filter(self.brighten));
         }
         if let Some((u, v)) = align {
             f.push(format!("chromashift=cbv={}:crv={}", -u, -v));
@@ -284,15 +313,113 @@ impl Options {
         f.join(",")
     }
 
-    /// ffmpeg arguments that add fine temporal grain to the finished frames.
-    fn grain_filter(&self) -> Vec<String> {
-        if self.grain == 0 {
-            return Vec::new();
+    /// ffmpeg arguments for the finished, enlarged frames: sharpening (on
+    /// the brightness only, so colour noise is left alone), then fine
+    /// temporal grain, which must not be sharpened.
+    fn encode_filters(&self) -> Vec<String> {
+        let mut f = Vec::new();
+        if self.sharpen > 0 {
+            f.push(format!(
+                "format=yuv444p,cas=strength={:.2}:planes=1",
+                f64::from(self.sharpen) / 100.0
+            ));
         }
-        vec!["-vf".into(), format!("noise=alls={}:allf=t+u", self.grain)]
+        if self.grain > 0 {
+            f.push(format!("noise=alls={}:allf=t+u", self.grain));
+        }
+        if f.is_empty() {
+            return f;
+        }
+        vec!["-vf".into(), f.join(",")]
+    }
+
+    /// The NVENC encoder for the format, its default quality number and how much
+    /// higher its numbers are than the processor encoder's for the same quality
+    /// (VMAF on a restored tape: hevc_nvenc 22 matches x265 18, h264_nvenc 20
+    /// matches x264 16).
+    fn card_encoder(&self) -> Option<(&'static str, u32, u32)> {
+        match self.codec {
+            Codec::H265 => Some(("hevc_nvenc", 18, 4)),
+            Codec::H264 => Some(("h264_nvenc", 16, 4)),
+            Codec::Av1 => Some(("av1_nvenc", 28, 0)),
+            Codec::Prores => None,
+        }
+    }
+
+    fn card_args(&self) -> Option<Vec<String>> {
+        let (name, usual, more) = self.card_encoder()?;
+        let quality = (self.crf.unwrap_or(usual) + more).min(51).to_string();
+        let mut a: Vec<String> = ["-c:v", name, "-preset", "p5", "-tune", "hq"]
+            .map(String::from)
+            .to_vec();
+        // Without a high limit the card's own one (about 10 Mbit/s for HD)
+        // overrules the quality asked for.
+        for v in [
+            "-rc", "vbr", "-b:v", "0", "-maxrate", "400M", "-bufsize", "800M",
+        ] {
+            a.push(v.into());
+        }
+        a.extend(["-cq".into(), quality]);
+        for v in ["-spatial-aq", "1", "-temporal-aq", "1", "-pix_fmt"] {
+            a.push(v.into());
+        }
+        a.push(match self.codec {
+            Codec::H264 => "yuv420p".into(),
+            _ => "p010le".into(),
+        });
+        Some(a)
+    }
+
+    /// Decides whether the graphics card encodes, by having it encode a few empty
+    /// frames of the real size: a card, its driver and ffmpeg all have a say.
+    pub fn choose_encoder(&mut self, want: Encoder, w: usize, h: usize) -> Result<()> {
+        self.on_gpu = false;
+        if want == Encoder::Cpu {
+            return Ok(());
+        }
+        let name = self.codec.to_possible_value();
+        let name = name.as_ref().map_or("this format", |v| v.get_name());
+        // An encoder preset is one of the processor encoder's.
+        let works = match self.card_args() {
+            Some(args) if self.preset.is_none() => Command::new(&self.tools.ffmpeg)
+                .args(["-v", "quiet", "-nostdin", "-f", "lavfi", "-i"])
+                .arg(format!("color=s={w}x{h}:r=25"))
+                .args(["-frames:v", "5"])
+                .args(args)
+                .args(["-f", "null", "-"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success()),
+            _ => false,
+        };
+        if !works && want == Encoder::Gpu {
+            bail!(
+                "the graphics card cannot encode {name} at {w}x{h} here \
+                 (it needs an NVIDIA card, its driver, an ffmpeg with NVENC, and no --preset); \
+                 use --encoder cpu or auto"
+            );
+        }
+        self.on_gpu = works;
+        Ok(())
+    }
+
+    /// For the log.
+    pub fn describe_encoder(&self) -> &'static str {
+        if self.on_gpu {
+            "graphics card"
+        } else {
+            "processor"
+        }
     }
 
     fn codec_args(&self) -> Vec<String> {
+        if self.on_gpu
+            && let Some(args) = self.card_args()
+        {
+            return args;
+        }
         let s = |v: &str| v.to_string();
         match self.codec {
             Codec::H264 => vec![
@@ -346,12 +473,13 @@ impl Options {
         temporal: Option<&dyn Temporal>,
     ) -> String {
         format!(
-            "v5|{}|{:?}|{:?}|{}|{:?}|{:?}|{:?}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{}",
+            "v5|{}|{:?}|{:?}|{}|{:?}{}|{:?}|{:?}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{}",
             self.input.display(),
             self.denoise,
             self.deinterlace,
             self.double_rate,
             self.codec,
+            if self.on_gpu { " gpu" } else { "" },
             self.crf,
             self.preset,
             self.chunk_secs,
@@ -362,6 +490,8 @@ impl Options {
             self.colour_shift,
             self.colour_align,
             self.dehalo,
+            self.brighten,
+            self.sharpen,
         )
     }
 }
@@ -528,6 +658,13 @@ enum Span {
     ToEnd,
 }
 
+/// Whole frames in a chunk. When both fields are kept, two frames come from each
+/// frame of the source, and a chunk must not start between them.
+fn frames_per_chunk(secs: f64, fps: f64, doubled: bool) -> u64 {
+    let pairs = if doubled { 2.0 } else { 1.0 };
+    ((secs * fps / pairs).round().max(1.0) * pairs) as u64
+}
+
 /// Where chunk `i` of `per_chunk` frames starts, and how much it takes. A
 /// chunk starts a quarter frame before its first frame, so that rounding
 /// never drops that frame and the frame before it is not taken.
@@ -596,7 +733,7 @@ fn run_chunk(
             "-i",
             "-",
         ])
-        .args(o.grain_filter())
+        .args(o.encode_filters())
         .args(o.codec_args())
         .args(["-an", "-f", "matroska"])
         .arg(part)
@@ -738,6 +875,14 @@ fn check_output_size(o: &Options, info: &VideoInfo, scale: usize) -> Result<()> 
     Ok(())
 }
 
+/// Lifts the shadows and middle tones of the brightness with a gamma curve
+/// over video range (16..235): black stays black and white stays white, so
+/// nothing is blown out. Strength 100 is gamma 2 (middle grey 25% -> 50%).
+fn brighten_filter(strength: u32) -> String {
+    let exponent = 100.0 / (100.0 + f64::from(strength));
+    format!("lutyuv=y=if(between(val\\,16\\,235)\\,16+219*pow((val-16)/219\\,{exponent:.4})\\,val)")
+}
+
 /// Sideways smoothing of the brightness that cancels a camera's edge
 /// sharpening: nine taps that taper off, blended in by `strength` (1..=100).
 /// The tap shape was fitted to the edge response measured on real tape (an
@@ -773,7 +918,46 @@ fn pace(total: f64, first: f64, frames: u64) -> (f64, f64) {
     }
 }
 
-/// Processes only `secs` seconds from the middle of the video, with the real
+/// Writes the frame at `at` seconds to `out`, untouched apart from combining the
+/// fields of interlaced video and making the pixels square.
+pub fn still(tools: &Tools, input: &Path, info: &VideoInfo, at: f64, out: &Path) -> Result<()> {
+    let (w, h) = info.square_size();
+    let mut filters = String::new();
+    if info.interlaced {
+        filters.push_str("bwdif=mode=send_frame:parity=auto:deint=all,");
+    }
+    filters.push_str(&format!("scale={w}:{h}:flags=lanczos,setsar=1"));
+    // The very end often holds no whole frame.
+    let mut at = at.min((info.duration - 0.5).max(0.0));
+    loop {
+        let st = Command::new(&tools.ffmpeg)
+            .args(["-v", "error", "-y", "-ss", &format!("{at:.3}"), "-i"])
+            .arg(input)
+            .args([
+                "-map",
+                "0:v:0",
+                "-vf",
+                &filters,
+                "-frames:v",
+                "1",
+                "-update",
+                "1",
+            ])
+            .arg(out)
+            .stdin(Stdio::null())
+            .status()
+            .context("cannot start ffmpeg")?;
+        if st.success() && out.metadata().is_ok_and(|m| m.len() > 0) {
+            return Ok(());
+        }
+        if at == 0.0 {
+            bail!("ffmpeg could not read a frame of the video ({st})");
+        }
+        at = 0.0;
+    }
+}
+
+/// Processes only `secs` seconds (from `at`, or else the middle), with the real
 /// settings, so they can be judged in seconds instead of hours. The clip has
 /// no audio and nothing is resumable; the still compares one frame.
 pub fn preview(
@@ -782,6 +966,7 @@ pub fn preview(
     temporal: Option<&mut (dyn Temporal + 'static)>,
     info: &VideoInfo,
     secs: f64,
+    at: Option<f64>,
 ) -> Result<Preview> {
     if secs <= 0.0 {
         bail!("--preview needs a number of seconds above 0");
@@ -791,7 +976,8 @@ pub fn preview(
         bail!("the output must not be the input");
     }
     let dur = secs.min(info.duration);
-    let start = ((info.duration - dur) / 2.0).max(0.0);
+    let last = (info.duration - dur).max(0.0);
+    let start = at.map_or(last / 2.0, |at| at.clamp(0.0, last));
     let (fn_, fd) = o.out_fps(info);
     let total = (dur * fn_ as f64 / fd as f64).ceil() as u64;
     let bar = ProgressBar::with_draw_target(Some(total), indicatif::ProgressDrawTarget::hidden());
@@ -843,6 +1029,7 @@ pub fn preview(
     plain.colour_shift = None;
     plain.colour_align = None;
     plain.dehalo = 0;
+    plain.brighten = 0;
     let compare = o.output.with_extension("compare.png");
     let graph = format!(
         "[0:v]{},scale={ow}:{oh}:flags=neighbor,setsar=1[a];[1:v]scale={ow}:{oh},setsar=1[b];[a][b]hstack",
@@ -892,7 +1079,7 @@ pub fn run(
     // repeated or lost (29.97 frames a second makes 899.1 in 30 s).
     let fps = o.out_fps(info).0 as f64 / o.out_fps(info).1 as f64;
     let total_frames = ((info.duration * fps).round() as u64).max(1);
-    let per_chunk = ((o.chunk_secs * fps).round() as u64).max(1);
+    let per_chunk = frames_per_chunk(o.chunk_secs, fps, o.double_rate && o.interlaced(info));
     let chunks = total_frames.div_ceil(per_chunk) as usize;
     let work = work_dir(&o.output);
     let (size, mtime) = file_stamp(&o.input)?;
@@ -1028,6 +1215,7 @@ mod tests {
             deinterlace: Deinterlace::Auto,
             double_rate: false,
             codec: Codec::H265,
+            on_gpu: false,
             crf: None,
             preset: None,
             chunk_secs: 20.0,
@@ -1039,6 +1227,8 @@ mod tests {
             colour_shift: None,
             colour_align: None,
             dehalo: 0,
+            brighten: 0,
+            sharpen: 0,
         }
     }
 
@@ -1054,6 +1244,28 @@ mod tests {
             has_audio: true,
             frames: None,
         }
+    }
+
+    #[test]
+    fn the_card_gets_its_own_quality_numbers_and_never_prores() {
+        let mut o = opts();
+        o.on_gpu = true;
+        let line = |o: &Options| o.codec_args().join(" ");
+        assert!(line(&o).contains("hevc_nvenc") && line(&o).contains("-cq 22 "));
+        o.crf = Some(50);
+        assert!(line(&o).contains("-cq 51 "));
+        o.crf = None;
+        o.codec = Codec::H264;
+        assert!(line(&o).contains("-cq 20 ") && line(&o).ends_with("yuv420p"));
+        o.codec = Codec::Prores;
+        assert!(line(&o).contains("prores_ks"));
+        // ProRes is not encoded by the card: auto falls back, gpu says so.
+        o.choose_encoder(Encoder::Auto, 64, 64).unwrap();
+        assert!(!o.on_gpu);
+        assert!(o.choose_encoder(Encoder::Gpu, 64, 64).is_err());
+        o.codec = Codec::H265;
+        o.choose_encoder(Encoder::Cpu, 64, 64).unwrap();
+        assert!(line(&o).contains("libx265"));
     }
 
     #[test]
@@ -1135,11 +1347,44 @@ mod tests {
     }
 
     #[test]
+    fn brightening_lifts_shadows_after_denoising_and_keeps_black_and_white() {
+        let mut o = opts();
+        assert!(
+            !o.decode_filters(&dv()).contains("lutyuv"),
+            "off by default"
+        );
+        o.brighten = 30;
+        let f = o.decode_filters(&dv());
+        assert!(
+            f.contains("hqdn3d=4:3:8:6,format=yuv444p,lutyuv=y=if(between(val\\,16\\,235)"),
+            "{f}"
+        );
+        assert!(f.contains("pow((val-16)/219\\,0.7692)"), "{f}");
+        o.brighten = 101;
+        assert!(o.check_picture(&dv()).is_err());
+    }
+
+    #[test]
     fn grain_is_added_only_when_asked() {
         let mut o = opts();
-        assert!(o.grain_filter().is_empty());
+        assert!(o.encode_filters().is_empty());
         o.grain = 4;
-        assert_eq!(o.grain_filter(), ["-vf", "noise=alls=4:allf=t+u"]);
+        assert_eq!(o.encode_filters(), ["-vf", "noise=alls=4:allf=t+u"]);
+        o.sharpen = 20;
+        assert_eq!(
+            o.encode_filters(),
+            [
+                "-vf",
+                "format=yuv444p,cas=strength=0.20:planes=1,noise=alls=4:allf=t+u"
+            ]
+        );
+        o.grain = 0;
+        assert_eq!(
+            o.encode_filters()[1],
+            "format=yuv444p,cas=strength=0.20:planes=1"
+        );
+        o.sharpen = 101;
+        assert!(o.check_picture(&dv()).is_err());
     }
 
     #[test]
@@ -1170,8 +1415,10 @@ mod tests {
     fn chunks_hold_whole_frames_and_meet_without_a_gap_or_overlap() {
         // 29.97 frames a second: 30 s would be 899.1 frames; chunks take 899.
         let fps = 30000.0 / 1001.0;
-        let per = (30.0f64 * fps).round() as u64;
+        let per = frames_per_chunk(30.0, fps, false);
         assert_eq!(per, 899);
+        // 10 s of both fields would be 599.4 frames: never an odd number.
+        assert_eq!(frames_per_chunk(10.0, fps * 2.0, true), 600);
         assert_eq!(chunk_span(0, 3, per, fps), (0.0, Span::Frames(899)));
         let (start, span) = chunk_span(1, 3, per, fps);
         assert_eq!(span, Span::Frames(899));

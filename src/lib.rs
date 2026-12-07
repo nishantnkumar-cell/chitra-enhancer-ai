@@ -4,6 +4,7 @@ pub mod analyze;
 pub mod disc;
 pub mod engine;
 pub mod ffmpeg;
+pub mod finish;
 pub mod infer;
 pub mod inspector;
 pub mod job;
@@ -17,6 +18,7 @@ pub mod photo;
 #[cfg(feature = "server")]
 pub mod server;
 pub mod shrink;
+pub mod steps;
 pub mod temporal;
 pub mod tiler;
 pub mod video;

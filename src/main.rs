@@ -4,9 +4,9 @@ use std::sync::atomic::Ordering;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, ValueEnum};
 
-use chitra_enhance::engine::{Engine, Lanczos, Rescaled};
+use chitra_enhance::engine::{Engine, Lanczos};
 use chitra_enhance::ffmpeg::{self, Tools};
-use chitra_enhance::video::{self, Codec, Deinterlace, Denoise, Options, Stopped};
+use chitra_enhance::video::{self, Codec, Deinterlace, Denoise, Encoder, Options, Stopped};
 use chitra_enhance::{analyze, disc, options};
 
 /// Accepts an empty path (meaning "not given"), which clap's own parser refuses.
@@ -36,6 +36,19 @@ fn parse_shift(s: &str) -> Result<Shift, String> {
             .map_err(|_| format!("\"{x}\" is not a number"))
     };
     Ok(Shift(n(a)?, n(b)?))
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Part([u32; 4]);
+
+fn parse_part(s: &str) -> Result<Part, String> {
+    match parse_crop(s) {
+        Ok(Edges([_, _, w, h])) if w == 0 || h == 0 => {
+            Err("the width and height must be above 0".into())
+        }
+        Ok(Edges(v)) => Ok(Part(v)),
+        Err(_) => Err("give four numbers, left:top:width:height".into()),
+    }
 }
 
 /// Restore and enlarge old, noisy video (camcorder, tape) on your own computer.
@@ -73,6 +86,24 @@ struct Args {
     /// About 40 suits typical camcorder tape; higher also softens detail.
     #[arg(long, default_value_t = 0)]
     dehalo: u32,
+    /// Brighten dark footage before enlarging: lifts shadows and middle tones,
+    /// 0..100, without moving black or blowing out white. About 20-40 suits
+    /// dim indoor tape. --analyze suggests a value for dark videos.
+    #[arg(long, default_value_t = 0)]
+    brighten: u32,
+    /// Sharpen the enlarged picture, 0..100 (contrast-adaptive, brightness
+    /// only, before grain is added). About 20 crisps up a soft AI upscale;
+    /// much higher also sharpens leftover noise.
+    #[arg(long, default_value_t = 0)]
+    sharpen: u32,
+    /// How much of the AI model's result to use, 0..100. Below 100 a plain
+    /// enlargement is mixed in, which looks closer to the original.
+    #[arg(long, default_value_t = 100, requires = "model", value_parser = clap::value_parser!(u32).range(0..=100))]
+    ai_strength: u32,
+    /// Sharpen as part of the AI step, 0..100: makes edges steeper without
+    /// bright outlines. Done on the graphics card. Use this or --sharpen, not both.
+    #[arg(long, default_value_t = 0, requires = "model", value_parser = clap::value_parser!(u32).range(0..=100))]
+    ai_sharpen: u32,
     /// DVD only: show the titles on the disc.
     #[arg(long)]
     list_titles: bool,
@@ -110,6 +141,17 @@ struct Args {
     /// writes the short clip to -o plus a before/after picture next to it.
     #[arg(long, value_name = "SECONDS")]
     preview: Option<f64>,
+    /// Where --preview starts, in seconds. Default: the middle of the video.
+    #[arg(long, value_name = "SECONDS", requires = "preview")]
+    preview_at: Option<f64>,
+    /// Write one untouched frame from this second of the video to -o (.png),
+    /// print `VIDEO width height fps seconds interlaced|progressive` and stop.
+    #[arg(long, value_name = "SECONDS")]
+    still: Option<f64>,
+    /// Photos: enhance only this part, to try the settings quickly. Pixels from
+    /// the left and the top, then width and height, for example 800:600:640:480.
+    #[arg(long, value_name = "X:Y:W:H", value_parser = parse_part)]
+    part: Option<Part>,
     /// Try three ways of restoring the video on a short sample (--preview sets
     /// its length, default 5 seconds), say how long each would take, and print
     /// the command for each. -o names the folder for the samples.
@@ -139,6 +181,10 @@ struct Args {
     double_rate: bool,
     #[arg(long, value_enum, default_value_t = Codec::H265)]
     codec: Codec,
+    /// Who encodes the video. The graphics card (NVIDIA) is several times
+    /// faster; the processor makes somewhat smaller files.
+    #[arg(long, value_enum, default_value_t = Encoder::Auto)]
+    encoder: Encoder,
     /// Video quality (lower is better; codec default if not given).
     #[arg(long)]
     crf: Option<u32>,
@@ -227,7 +273,7 @@ fn models_command(args: &[String]) -> Result<()> {
                     "not installed"
                 };
                 println!(
-                    "  {:34} {:>5.1} MB  {state}  - {}",
+                    "  {:42} {:>5.1} MB  {state}  - {}",
                     m.file,
                     m.bytes as f64 / 1e6,
                     m.what
@@ -347,6 +393,15 @@ fn real_main() -> Result<()> {
         return options_file(&a);
     }
     need_output(&a)?;
+    if let Some(at) = a.still {
+        if !a.input.is_file() || is_photo(&a.input) {
+            bail!("--still takes a frame from one video or a DVD");
+        }
+        let tools = Tools::locate(a.ffmpeg.as_deref())?;
+        let input = std::path::absolute(&a.input)?;
+        let info = ffmpeg::probe(&tools, &input)?;
+        return still(&a, &tools, &input, &info, at);
+    }
     if a.input.is_dir() {
         return batch(a);
     }
@@ -360,6 +415,42 @@ fn need_output(a: &Args) -> Result<()> {
     Ok(())
 }
 
+/// `--still`: one frame of `input` as it is (only deinterlaced and with square
+/// pixels), and what kind of video it is.
+fn still(
+    a: &Args,
+    tools: &Tools,
+    input: &std::path::Path,
+    info: &ffmpeg::VideoInfo,
+    at: f64,
+) -> Result<()> {
+    if !at.is_finite() || at < 0.0 {
+        bail!("--still must be 0 or more seconds");
+    }
+    let output = std::path::absolute(&a.output)?;
+    if !output
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"))
+    {
+        bail!("--still writes a .png");
+    }
+    chitra_enhance::photo::check_paths(input, &output, a.force)?;
+    video::still(tools, input, info, at, &output)?;
+    println!(
+        "VIDEO {} {} {:.3} {:.3} {}",
+        info.width,
+        info.height,
+        info.fps(),
+        info.duration,
+        if info.interlaced {
+            "interlaced"
+        } else {
+            "progressive"
+        }
+    );
+    Ok(())
+}
+
 /// Which of the downloaded models could be suggested.
 fn installed_models() -> (Option<PathBuf>, Option<PathBuf>) {
     use chitra_enhance::job;
@@ -369,7 +460,7 @@ fn installed_models() -> (Option<PathBuf>, Option<PathBuf>) {
     // The CPU build of a model is the faster one without a GPU.
     let fp16 = chitra_enhance::models::likely_gpu();
     (
-        job::find_model(&dir, "realesr", fp16),
+        job::find_upscaler(&dir, fp16),
         job::find_model(&dir, "fastdvdnet", fp16),
     )
 }
@@ -455,6 +546,9 @@ fn users_settings(a: &Args) -> chitra_enhance::job::Settings {
     };
     if let Some(c) = name(a.codec.to_possible_value()) {
         s.codec = c;
+    }
+    if let Some(e) = name(a.encoder.to_possible_value()) {
+        s.encoder = e;
     }
     #[cfg(feature = "onnx")]
     if let Some(d) = name(a.device.to_possible_value()) {
@@ -720,11 +814,20 @@ fn disc_mode(a: Args, src: PathBuf) -> Result<()> {
         }
     );
 
-    if a.analyze || a.options || a.measure_noise || a.preview.is_some() {
+    if a.analyze || a.options || a.measure_noise || a.preview.is_some() || a.still.is_some() {
         if all {
             bail!("pick one title with --title for this");
         }
         let tmp = tempfile::tempdir()?;
+        if let Some(at) = a.still {
+            need_output(&a)?;
+            let f = tmp.path().join("still.mkv");
+            let from = at.clamp(0.0, (first.seconds - 2.0).max(0.0));
+            disc::import(&tools, &src, first.number, Some((from, 2.0)), &f)?;
+            let mut info = ffmpeg::probe(&tools, &f)?;
+            info.duration = first.seconds;
+            return still(&a, &tools, &f, &info, (at - from).max(0.0));
+        }
         if a.analyze || a.options {
             let mut samples = Vec::new();
             for (i, at) in analyze::positions(first.seconds).into_iter().enumerate() {
@@ -744,10 +847,12 @@ fn disc_mode(a: Args, src: PathBuf) -> Result<()> {
             return try_options(&a, &tools, &info, &samples, &middle);
         }
         let len = a.preview.map_or(20.0, |p| p.clamp(1.0, 30.0) + 2.0);
-        let start = ((first.seconds - len) / 2.0).max(0.0);
+        let last = (first.seconds - len).max(0.0);
+        let start = a.preview_at.map_or(last / 2.0, |at| at.clamp(0.0, last));
         let f = tmp.path().join("sample.mkv");
         disc::import(&tools, &src, first.number, Some((start, len)), &f)?;
         let mut one = a.clone();
+        one.preview_at = one.preview_at.map(|at| at - start);
         one.input = f;
         if one.output.as_os_str().is_empty() {
             if a.preview.is_some() {
@@ -831,8 +936,8 @@ fn disc_title(
 /// up where it stopped (and an interrupted video resumes inside its own work folder).
 fn batch(a: Args) -> Result<()> {
     use chitra_enhance::job;
-    if a.preview.is_some() || a.measure_noise || a.options {
-        bail!("--preview, --options and --measure-noise work on one file at a time");
+    if a.preview.is_some() || a.measure_noise || a.options || a.part.is_some() {
+        bail!("--preview, --options, --part and --measure-noise work on one file at a time");
     }
     if a.output.is_file() {
         bail!(
@@ -909,6 +1014,9 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
     if a.preview.is_some_and(|p| !(1.0..=30.0).contains(&p)) {
         bail!("--preview must be 1 to 30 seconds");
     }
+    if a.preview_at.is_some_and(|p| !p.is_finite() || p < 0.0) {
+        bail!("--preview-at must be 0 or more seconds");
+    }
     if a.temporal_sigma
         .is_some_and(|v| !(0.0..=100.0).contains(&v))
     {
@@ -920,6 +1028,9 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
     video::REPORT_PROGRESS.store(a.progress, Ordering::Relaxed);
     if is_photo(&a.input) {
         return photo_mode(&a).map(|()| None);
+    }
+    if a.part.is_some() {
+        bail!("--part is for photos; a video has --preview");
     }
     let tools = Tools::locate(a.ffmpeg.as_deref())?;
     let info = ffmpeg::probe(&tools, &a.input)?;
@@ -936,16 +1047,17 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
         },
         if info.has_audio { ", with audio" } else { "" }
     );
-    let o = Options {
-        input: a.input,
-        output: a.output,
+    let mut o = Options {
+        input: a.input.clone(),
+        output: a.output.clone(),
         tools,
         denoise: a.denoise,
         deinterlace: a.deinterlace,
         double_rate: a.double_rate,
         codec: a.codec,
+        on_gpu: false,
         crf: a.crf,
-        preset: a.preset,
+        preset: a.preset.clone(),
         chunk_secs: a.chunk_seconds,
         restart: a.restart,
         keep_work: a.keep_work,
@@ -957,20 +1069,14 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
         colour_shift: a.colour_shift.map(|s| (s.0, s.1)),
         colour_align: a.colour_align.map(|s| (s.0, s.1)),
         dehalo: a.dehalo,
+        brighten: a.brighten,
+        sharpen: a.sharpen,
     };
     o.check_picture(&info)?;
-    let mut engine: Box<dyn Engine> = match &a.model {
-        #[cfg(feature = "onnx")]
-        Some(m) => load_model(m, a.device, a.vram_budget, a.tile_size, a.scale)?,
-        #[cfg(not(feature = "onnx"))]
-        Some(_) => bail!(
-            "this build has no AI model support: rebuild with `cargo build --release --features onnx`"
-        ),
-        None => Box::new(Lanczos::new(a.scale.unwrap_or(2))),
-    };
-    if let Some(t) = a.scale {
-        engine = Rescaled::wrap(engine, t);
-    }
+    let mut engine = make_engine(&a, a.model.as_deref(), false)?;
+    let (w, h) = o.frame_size(&info);
+    let n = engine.scale();
+    o.choose_encoder(a.encoder, w * n, h * n)?;
     let measured = if a.temporal_sigma.is_none()
         && (a.measure_noise || a.temporal_model.is_some() || a.dry_run)
     {
@@ -1024,6 +1130,7 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
         eprintln!("Temporal denoiser: {}", t.describe());
     }
     eprintln!("Engine: {}", engine.describe());
+    eprintln!("Encoding on the {}", o.describe_encoder());
     if a.dry_run {
         return Ok(None);
     }
@@ -1036,7 +1143,14 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
                 o.output.display()
             );
         }
-        let p = video::preview(&o, engine.as_mut(), temporal.as_deref_mut(), &info, secs)?;
+        let p = video::preview(
+            &o,
+            engine.as_mut(),
+            temporal.as_deref_mut(),
+            &info,
+            secs,
+            a.preview_at,
+        )?;
         let mins = p.whole.as_secs().div_ceil(60);
         eprintln!(
             "Preview clip: {}\nBefore/after picture: {}\nThe whole video would take about {} h {:02} min at this speed.",
@@ -1075,19 +1189,39 @@ fn is_photo(p: &std::path::Path) -> bool {
     )
 }
 
-#[cfg(feature = "onnx")]
-fn load_model(
-    m: &std::path::Path,
-    device: chitra_enhance::onnx::Device,
-    vram_gb: usize,
-    tile: Option<usize>,
-    scale: Option<usize>,
-) -> Result<Box<dyn Engine>> {
-    let mut e = chitra_enhance::onnx::OnnxEngine::load(m, device, vram_gb * 1024, tile)?;
-    if let Some(target) = scale {
-        e.shrink_to(target);
+/// What enlarges the picture: the model with the adjustments asked for, or a
+/// plain resize.
+fn make_engine(a: &Args, model: Option<&std::path::Path>, photo: bool) -> Result<Box<dyn Engine>> {
+    let Some(model) = model else {
+        return Ok(Box::new(Lanczos::new(a.scale.unwrap_or(2))));
+    };
+    #[cfg(feature = "onnx")]
+    {
+        use chitra_enhance::engine::Rescaled;
+        use chitra_enhance::finish::{Finish, Finished};
+        let finish = Finish {
+            strength: a.ai_strength,
+            sharpen: a.ai_sharpen,
+        };
+        let memory = a.vram_budget * 1024;
+        let mut e = chitra_enhance::onnx::OnnxEngine::load(model, a.device, memory, a.tile_size)?;
+        let target = a.scale.unwrap_or(e.scale());
+        // Photos are adjusted afterwards, at full precision.
+        let done = !photo && e.adjust(target, finish);
+        let engine = Rescaled::wrap(Box::new(e), target);
+        Ok(if done {
+            engine
+        } else {
+            Finished::wrap(engine, finish)
+        })
     }
-    Ok(Box::new(e))
+    #[cfg(not(feature = "onnx"))]
+    {
+        let _ = (model, photo, a.ai_strength, a.ai_sharpen);
+        bail!(
+            "this build has no AI model support: rebuild with `cargo build --release --features onnx`"
+        )
+    }
 }
 
 fn photo_mode(a: &Args) -> Result<()> {
@@ -1113,25 +1247,14 @@ fn photo_mode(a: &Args) -> Result<()> {
             model = Some(m.clone());
         }
     }
-    let mut engine: Box<dyn Engine> = match &model {
-        #[cfg(feature = "onnx")]
-        // Photos are resized afterwards, at full precision.
-        Some(m) => load_model(m, a.device, a.vram_budget, a.tile_size, None)?,
-        #[cfg(not(feature = "onnx"))]
-        Some(_) => bail!(
-            "this build has no AI model support: rebuild with `cargo build --release --features onnx`"
-        ),
-        None => Box::new(Lanczos::new(a.scale.unwrap_or(2))),
-    };
-    if let Some(t) = a.scale {
-        engine = Rescaled::wrap(engine, t);
-    }
+    let mut engine = make_engine(a, model.as_deref(), true)?;
     eprintln!("Engine: {}", engine.describe());
     let o = photo::Options {
         input: a.input.clone(),
         output: a.output.clone(),
         jxl_distance: a.jxl_distance,
         force: a.force,
+        part: a.part.map(|Part(p)| p),
     };
     if a.dry_run {
         photo::check_paths(&o.input, &o.output, o.force)?;

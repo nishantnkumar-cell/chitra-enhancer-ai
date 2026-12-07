@@ -185,6 +185,7 @@ mod tests {
             crop: Some([10, 6, 0, 0]),
             colour_align: Some((2, 3)),
             dehalo: 40,
+            brighten: 0,
         }
     }
 

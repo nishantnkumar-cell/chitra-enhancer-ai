@@ -22,6 +22,8 @@ pub struct Settings {
     /// "auto", "on", "off"
     pub deinterlace: String,
     pub codec: String,
+    /// "auto", "gpu", "cpu"
+    pub encoder: String,
     pub grain: Option<u32>,
     pub device: String,
     pub vram_gb: usize,
@@ -29,6 +31,8 @@ pub struct Settings {
     pub overwrite: bool,
     /// 1..=30 seconds tried by a preview.
     pub preview_secs: u32,
+    /// Where a preview starts, in seconds; None = the middle.
+    pub preview_at: Option<f64>,
     /// Video quality, lower is better; None = the codec's default.
     pub crf: Option<u32>,
     /// Largest tile in pixels (64..=1024); None = chosen from the GPU memory.
@@ -47,6 +51,14 @@ pub struct Settings {
     pub colour_align: Option<(i32, i32)>,
     /// 0..=100: softens bright outlines from camera sharpening.
     pub dehalo: u32,
+    /// 0..=100: lifts shadows and middle tones before enlarging.
+    pub brighten: u32,
+    /// 0..=100: sharpens the enlarged picture.
+    pub sharpen: u32,
+    /// 0..=100: how much of the AI model's result is used.
+    pub ai_strength: u32,
+    /// 0..=100: sharpening as part of the AI step.
+    pub ai_sharpen: u32,
 }
 
 impl Default for Settings {
@@ -63,12 +75,14 @@ impl Default for Settings {
             denoise: "medium".into(),
             deinterlace: "auto".into(),
             codec: "h265".into(),
+            encoder: "auto".into(),
             grain: None,
             device: "auto".into(),
             vram_gb: 8,
             jxl_distance: 1.0,
             overwrite: false,
             preview_secs: 5,
+            preview_at: None,
             crf: None,
             tile: None,
             chunk_secs: None,
@@ -78,6 +92,10 @@ impl Default for Settings {
             colour_shift: None,
             colour_align: None,
             dehalo: 0,
+            brighten: 0,
+            sharpen: 0,
+            ai_strength: 100,
+            ai_sharpen: 0,
         }
     }
 }
@@ -223,6 +241,7 @@ impl Settings {
         self.crop = s.crop;
         self.colour_align = s.colour_align;
         self.dehalo = s.dehalo;
+        self.brighten = s.brighten;
     }
 
     /// Arguments that analyse the input and print suggestions.
@@ -261,6 +280,8 @@ impl Settings {
             self.vram_gb.to_string(),
             "--codec".into(),
             self.codec.clone(),
+            "--encoder".into(),
+            self.encoder.clone(),
         ];
         if let Some(t) = self.tile {
             a.extend(["--tile-size".into(), t.to_string()]);
@@ -291,6 +312,40 @@ impl Settings {
             self.preview_secs.clamp(1, 30).to_string(),
             "--force".into(),
         ]);
+        if let Some(at) = self.preview_at {
+            a.extend(["--preview-at".into(), format!("{:.2}", at.max(0.0))]);
+        }
+        a
+    }
+
+    /// Arguments that write one untouched frame to `out` (see `parse_video`).
+    pub fn still_args(&self, at: f64, out: &Path) -> Vec<String> {
+        let mut a = vec![
+            "-i".into(),
+            self.input.to_string_lossy().into_owned(),
+            "-o".into(),
+            out.to_string_lossy().into_owned(),
+            "--still".into(),
+            format!("{:.2}", at.max(0.0)),
+            "--force".into(),
+        ];
+        if crate::disc::source(&self.input).is_some()
+            && let Some(t) = &self.title
+            && t != "all"
+        {
+            a.extend(["--title".into(), t.clone()]);
+        }
+        a
+    }
+
+    /// Arguments that enhance only `part` (left, top, width, height) of a photo.
+    pub fn part_args(&self, part: [u32; 4], out: &Path) -> Vec<String> {
+        let mut s = self.clone();
+        s.output = out.to_path_buf();
+        s.overwrite = true;
+        let mut a = s.args();
+        let [x, y, w, h] = part;
+        a.extend(["--part".into(), format!("{x}:{y}:{w}:{h}")]);
         a
     }
 
@@ -321,6 +376,12 @@ impl Settings {
         ];
         if let Some(m) = &self.model {
             a.extend(["--model".into(), s(m)]);
+            if self.ai_strength < 100 {
+                a.extend(["--ai-strength".into(), self.ai_strength.to_string()]);
+            }
+            if self.ai_sharpen > 0 {
+                a.extend(["--ai-sharpen".into(), self.ai_sharpen.to_string()]);
+            }
         }
         a.extend(["--device".into(), self.device.clone()]);
         a.extend(["--vram-budget".into(), self.vram_gb.to_string()]);
@@ -359,6 +420,7 @@ impl Settings {
             }
             a.extend(["--deinterlace".into(), self.deinterlace.clone()]);
             a.extend(["--codec".into(), self.codec.clone()]);
+            a.extend(["--encoder".into(), self.encoder.clone()]);
             if let Some(c) = self.crf {
                 a.extend(["--crf".into(), c.to_string()]);
             }
@@ -379,6 +441,12 @@ impl Settings {
             }
             if self.dehalo > 0 {
                 a.extend(["--dehalo".into(), self.dehalo.to_string()]);
+            }
+            if self.brighten > 0 {
+                a.extend(["--brighten".into(), self.brighten.to_string()]);
+            }
+            if self.sharpen > 0 {
+                a.extend(["--sharpen".into(), self.sharpen.to_string()]);
             }
             if let Some(g) = self.grain {
                 a.extend(["--grain".into(), g.to_string()]);
@@ -433,6 +501,28 @@ pub fn parse_analysis(line: &str) -> Option<crate::analyze::Report> {
     serde_json::from_str(line.strip_prefix("ANALYSIS ")?).ok()
 }
 
+/// What `--still` says about a video.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Facts {
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub seconds: f64,
+    pub interlaced: bool,
+}
+
+/// `VIDEO 720 576 25.000 30.040 interlaced` -> the facts.
+pub fn parse_video(line: &str) -> Option<Facts> {
+    let mut it = line.strip_prefix("VIDEO ")?.split_whitespace();
+    Some(Facts {
+        width: it.next()?.parse().ok()?,
+        height: it.next()?.parse().ok()?,
+        fps: it.next()?.parse().ok()?,
+        seconds: it.next()?.parse().ok()?,
+        interlaced: it.next()? == "interlaced",
+    })
+}
+
 /// `TITLE 2 3600` -> (title 2, 3600 seconds).
 pub fn parse_title(line: &str) -> Option<(u32, f64)> {
     let mut it = line.strip_prefix("TITLE ")?.split_whitespace();
@@ -457,6 +547,17 @@ pub fn models_dir() -> Option<PathBuf> {
             .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))?
     };
     Some(base.join("chitra-enhance").join("models"))
+}
+
+/// The usual upscaler: Natural (4x NERVE OTF fidelity), for pictures and video.
+pub const UPSCALER: &str = "4x_NERVE_OTF_fidelity";
+
+/// The downloaded upscaler to use when none is named: the usual one, else one
+/// that an earlier version downloaded.
+pub fn find_upscaler(dir: &Path, prefer_fp16: bool) -> Option<PathBuf> {
+    [UPSCALER, "4xNomos8k_span_otf_weak", "realesr"]
+        .iter()
+        .find_map(|m| find_model(dir, m, prefer_fp16))
 }
 
 /// The first `.onnx` in `dir` whose name starts with `prefix`, preferring FP16
@@ -489,6 +590,59 @@ mod tests {
             output: "/v/old-enhanced.mp4".into(),
             ..Settings::default()
         }
+    }
+
+    #[test]
+    fn the_options_of_the_ai_step_are_sent_only_with_a_model() {
+        let mut s = Settings {
+            input: "clip.avi".into(),
+            ai_strength: 70,
+            ai_sharpen: 20,
+            ..Default::default()
+        };
+        s.model = None;
+        assert!(!s.args().join(" ").contains("--ai-"));
+        for input in ["clip.avi", "p.jpg"] {
+            s.input = input.into();
+            s.model = Some("m.onnx".into());
+            let a = s.args().join(" ");
+            assert!(a.contains("--ai-strength 70 --ai-sharpen 20"), "{a}");
+        }
+        (s.ai_strength, s.ai_sharpen) = (100, 0);
+        assert!(!s.args().join(" ").contains("--ai-"));
+    }
+
+    #[test]
+    fn stills_parts_and_the_place_of_a_preview_reach_the_command_line() {
+        let mut s = Settings {
+            input: "clip.avi".into(),
+            ..Default::default()
+        };
+        assert!(!s.preview_args().contains(&"--preview-at".to_string()));
+        s.preview_at = Some(12.0);
+        let a = s.preview_args().join(" ");
+        assert!(a.contains("--preview-at 12.00"), "{a}");
+        assert!(!s.args().contains(&"--preview-at".to_string()));
+        let a = s.still_args(3.5, Path::new("f.png")).join(" ");
+        assert!(a.contains("-o f.png --still 3.50"), "{a}");
+        assert_eq!(
+            parse_video("VIDEO 720 576 25.000 30.040 interlaced"),
+            Some(Facts {
+                width: 720,
+                height: 576,
+                fps: 25.0,
+                seconds: 30.04,
+                interlaced: true
+            })
+        );
+        assert_eq!(parse_video("VIDEO 720"), None);
+        s.input = "p.jpg".into();
+        let a = s.part_args([1, 2, 30, 40], Path::new("t.png")).join(" ");
+        assert!(a.contains("-o t.png"), "{a}");
+        assert!(
+            a.contains("--force") && a.ends_with("--part 1:2:30:40"),
+            "{a}"
+        );
     }
 
     #[test]
@@ -579,7 +733,9 @@ mod tests {
                 "--deinterlace",
                 "auto",
                 "--codec",
-                "h265"
+                "h265",
+                "--encoder",
+                "auto"
             ]
         );
     }
@@ -752,6 +908,7 @@ mod tests {
             crop: Some([10, 6, 0, 0]),
             colour_align: Some((2, 3)),
             dehalo: 40,
+            brighten: 25,
         };
         s.apply(&sug, Some("/m/up.onnx".into()), Some("/m/dn.onnx".into()));
         let a = s.args();
@@ -761,6 +918,7 @@ mod tests {
         assert_eq!(at(&a, "--grain").as_deref(), Some("0"));
         assert_eq!(at(&a, "--crf").as_deref(), Some("18"));
         assert_eq!(at(&a, "--crop").as_deref(), Some("10:6:0:0"));
+        assert_eq!(at(&a, "--brighten").as_deref(), Some("25"));
         assert_eq!(at(&a, "--colour-align").as_deref(), Some("2:3"));
         assert_eq!(at(&a, "--dehalo").as_deref(), Some("40"));
         s.colour_shift = Some((-4, 2));
@@ -830,5 +988,16 @@ mod tests {
         assert!(pick(true).ends_with("fastdvdnet_fp16.onnx"));
         assert!(pick(false).ends_with("fastdvdnet_fp32.onnx"));
         assert!(find_model(d.path(), "nothing", true).is_none());
+        // The usual upscaler is preferred; those from earlier versions are
+        // still found.
+        assert!(find_upscaler(d.path(), true).is_none());
+        for n in [
+            "realesr-general-x4v3_fp16.onnx",
+            "4xNomos8k_span_otf_weak_fp16_opset17.onnx",
+            "4x_NERVE_OTF_fidelity_fp16.onnx",
+        ] {
+            std::fs::write(d.path().join(n), b"x").unwrap();
+            assert!(find_upscaler(d.path(), true).unwrap().ends_with(n));
+        }
     }
 }

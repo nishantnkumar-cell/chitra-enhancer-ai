@@ -73,7 +73,7 @@ jobs:
           mkdir "$DIR"
           EXE=""; [ "${{ runner.os }}" = "Windows" ] && EXE=".exe"
           cp "target/release/chitra-enhance${EXE}" "target/release/chitra-enhance-gui${EXE}" "$DIR/"
-          cp README.md LICENSE docs/MODEL_LICENCES.md docs/USER_GUIDE.md docs/RELEASE_NOTES.md SECURITY.md "$DIR/"
+          cp README.md LICENSE docs/MODEL_LICENCES.md docs/APACHE-2.0.txt docs/USER_GUIDE.md docs/RELEASE_NOTES.md SECURITY.md "$DIR/"
           cp notices/THIRD_PARTY_LICENCES.txt "$DIR/"
           if [ "${{ runner.os }}" = "Windows" ]; then cp scripts/*windows-service.ps1 "$DIR/"; fi
           printf '%s\n' \

@@ -57,6 +57,8 @@ pub struct Measure {
     /// How far brightness overshoots across sharp sideways edges (0.3 = 30%),
     /// if enough clean edges were found.
     pub overshoot: Option<f32>,
+    /// Median brightness (video range 16..235).
+    pub middle: f32,
 }
 
 fn median(mut v: Vec<f32>) -> f32 {
@@ -299,8 +301,12 @@ pub fn measure(frames: &[Frame], w: usize, h: usize) -> Measure {
         .unwrap_or_default();
     let (mut du, mut dv, mut whites) = (0i64, 0i64, 0u64);
     let (mut clipped, mut total) = (0u64, 0u64);
+    let mut histogram = [0u64; 256];
     for f in frames {
         total += f.y.len() as u64;
+        for &v in &f.y {
+            histogram[usize::from(v)] += 1;
+        }
         clipped += f.y.iter().filter(|&&v| v >= 235).count() as u64;
         for cy in 0..ch {
             for cx in 0..cw {
@@ -333,6 +339,14 @@ pub fn measure(frames: &[Frame], w: usize, h: usize) -> Measure {
     m.overshoot = overshoot_of(&profiles);
     m.cast = (whites * 100 >= (frames.len() * cw * ch) as u64 && whites > 0)
         .then(|| (du as f32 / whites as f32, dv as f32 / whites as f32));
+    let mut seen = 0;
+    m.middle = histogram
+        .iter()
+        .position(|&n| {
+            seen += n;
+            seen * 2 >= total
+        })
+        .unwrap_or(0) as f32;
     m.clipped = if total > 0 {
         clipped as f32 / total as f32
     } else {
@@ -367,6 +381,9 @@ pub struct Suggestion {
     pub colour_align: Option<(i32, i32)>,
     /// Strength for softening bright outlines, 0 = not needed.
     pub dehalo: u32,
+    /// Shadow lift for dark footage, 0 = not needed.
+    #[serde(default)]
+    pub brighten: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -435,7 +452,7 @@ pub fn recommend(info: &VideoInfo, measures: &[Measure], have: Available) -> Rep
     } else if ai_upscaler {
         format!("Standard definition ({}x{}): enlarge 2x with the AI upscaler, which draws crisper edges.", info.width, info.height)
     } else {
-        "Standard definition: enlarge 2x (fetch the AI upscaler with `models get realesr` for crisper edges).".into()
+        "Standard definition: enlarge 2x (fetch the AI upscaler with `models get nerve` for crisper edges).".into()
     });
 
     let edges: [usize; 4] = std::array::from_fn(|i| {
@@ -508,6 +525,13 @@ pub fn recommend(info: &VideoInfo, measures: &[Measure], have: Available) -> Rep
     }
 
     let clipped = pick(|m| m.clipped);
+    let brighten = brighten_for(pick(|m| m.middle), clipped);
+    if brighten > 0 {
+        reasons.push(format!(
+            "The picture is dark (middle brightness about {:.0} of 235): lift the shadows (brighten {brighten}). Black and white stay where they are; lower it if night scenes look washed out.",
+            pick(|m| m.middle)
+        ));
+    }
     if clipped > 0.05 {
         notes.push(format!(
             "About {:.0}% of the picture is blown out to white. That detail was never recorded and cannot be brought back.",
@@ -536,10 +560,26 @@ pub fn recommend(info: &VideoInfo, measures: &[Measure], have: Available) -> Rep
             crop,
             colour_align,
             dehalo,
+            brighten,
         },
         reasons,
         notes,
     }
+}
+
+/// How much to brighten footage whose middle brightness is `middle` (video
+/// range), so that it lands near 70: only for clearly dark footage that is
+/// not already blown out, and never more than 60.
+fn brighten_for(middle: f32, clipped: f32) -> u32 {
+    // Below 20 is black or unmeasured; 55 and up is bright enough.
+    if !(20.0..55.0).contains(&middle) || clipped > 0.02 {
+        return 0;
+    }
+    let now = f64::from(middle - 16.0) / 219.0;
+    let target = (70.0 - 16.0) / 219.0;
+    let gamma = now.ln() / f64::ln(target);
+    let strength = ((gamma - 1.0) * 100.0 / 5.0).round() as u32 * 5;
+    strength.clamp(10, 60)
 }
 
 /// Where to look in a video of this length: evenly spread, away from the ends.
@@ -864,6 +904,26 @@ mod tests {
                 .dehalo,
             0
         );
+    }
+
+    #[test]
+    fn only_dark_footage_is_brightened() {
+        assert_eq!(brighten_for(0.0, 0.0), 0, "not measured");
+        assert_eq!(brighten_for(17.0, 0.0), 0, "black");
+        assert_eq!(brighten_for(80.0, 0.0), 0, "bright enough");
+        assert_eq!(brighten_for(45.0, 0.1), 0, "already blown out");
+        let dim = brighten_for(50.0, 0.0);
+        let dark = brighten_for(35.0, 0.0);
+        assert!((10..=60).contains(&dim) && dim.is_multiple_of(5), "{dim}");
+        assert!(dark > dim && dark <= 60, "{dark} {dim}");
+        let with = |middle| Measure {
+            middle,
+            ..Measure::default()
+        };
+        let places = [with(40.0), with(42.0), with(45.0)];
+        let r = recommend(&info(720, 576, true), &places, ALL);
+        assert!(r.suggestion.brighten > 0);
+        assert!(r.reasons.iter().any(|t| t.contains("dark")));
     }
 
     #[test]

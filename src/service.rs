@@ -138,7 +138,7 @@ fn serve(a: Serve) -> Result<()> {
         && let Some(folder) = &config.models
     {
         let fp16 = chitra_enhance::models::likely_gpu();
-        config.model = job::find_model(folder, "realesr", fp16)
+        config.model = job::find_upscaler(folder, fp16)
             .and_then(|p| Some(p.file_stem()?.to_str()?.to_string()));
     }
     let stop = Arc::new(AtomicBool::new(false));
