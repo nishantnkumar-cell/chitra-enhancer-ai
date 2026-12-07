@@ -143,6 +143,10 @@ impl App {
         {
             let (a, b) = self.sc.offer_models.clone();
             self.sc.s.apply(&o.choice.settings, a, b);
+            // The samples were made without these.
+            self.sc.s.sharpen = 0;
+            self.sc.s.ai_sharpen = 0;
+            self.sc.s.ai_strength = 100;
             self.sc.note = format!(
                 "\"{}\" filled in. Change anything you like.",
                 o.choice.title
@@ -580,6 +584,26 @@ impl App {
                 );
             }
         });
+        if let Some(m) = &chosen {
+            heading(ui, &format!("Options for {}", steps::model_name(m).0));
+            let s = &mut self.sc.s;
+            slide(
+                ui,
+                "Sharpen during AI",
+                &mut s.ai_sharpen,
+                0..=100,
+                or_off,
+                "Makes edges steeper, without bright outlines.",
+            );
+            slide(
+                ui,
+                "AI strength",
+                &mut s.ai_strength,
+                0..=100,
+                |v| v.to_string(),
+                "Lower mixes in a plain enlargement, closer to the original.",
+            );
+        }
         heading(ui, "Enlarge");
         choices(
             ui,
@@ -622,7 +646,7 @@ impl App {
             &mut s.sharpen,
             0..=100,
             or_off,
-            "Crisps up the enlarged picture. About 20 suits a soft AI model.",
+            "Crisps up the enlarged picture. Use this or sharpening during AI, not both.",
         );
         // Left alone, the amount follows the denoise settings.
         let mut auto = s.grain.is_none();

@@ -53,6 +53,10 @@ pub struct Settings {
     pub brighten: u32,
     /// 0..=100: sharpens the enlarged picture.
     pub sharpen: u32,
+    /// 0..=100: how much of the AI model's result is used.
+    pub ai_strength: u32,
+    /// 0..=100: sharpening as part of the AI step.
+    pub ai_sharpen: u32,
 }
 
 impl Default for Settings {
@@ -87,6 +91,8 @@ impl Default for Settings {
             dehalo: 0,
             brighten: 0,
             sharpen: 0,
+            ai_strength: 100,
+            ai_sharpen: 0,
         }
     }
 }
@@ -365,6 +371,12 @@ impl Settings {
         ];
         if let Some(m) = &self.model {
             a.extend(["--model".into(), s(m)]);
+            if self.ai_strength < 100 {
+                a.extend(["--ai-strength".into(), self.ai_strength.to_string()]);
+            }
+            if self.ai_sharpen > 0 {
+                a.extend(["--ai-sharpen".into(), self.ai_sharpen.to_string()]);
+            }
         }
         a.extend(["--device".into(), self.device.clone()]);
         a.extend(["--vram-budget".into(), self.vram_gb.to_string()]);
@@ -571,6 +583,26 @@ mod tests {
             output: "/v/old-enhanced.mp4".into(),
             ..Settings::default()
         }
+    }
+
+    #[test]
+    fn the_options_of_the_ai_step_are_sent_only_with_a_model() {
+        let mut s = Settings {
+            input: "clip.avi".into(),
+            ai_strength: 70,
+            ai_sharpen: 20,
+            ..Default::default()
+        };
+        s.model = None;
+        assert!(!s.args().join(" ").contains("--ai-"));
+        for input in ["clip.avi", "p.jpg"] {
+            s.input = input.into();
+            s.model = Some("m.onnx".into());
+            let a = s.args().join(" ");
+            assert!(a.contains("--ai-strength 70 --ai-sharpen 20"), "{a}");
+        }
+        (s.ai_strength, s.ai_sharpen) = (100, 0);
+        assert!(!s.args().join(" ").contains("--ai-"));
     }
 
     #[test]

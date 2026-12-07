@@ -925,6 +925,7 @@ fn a_still_shows_the_video_and_a_preview_can_start_anywhere() {
 #[test]
 fn shrinking_inside_the_model_matches_shrinking_afterwards() {
     use chitra_enhance::engine::{Engine, Rescaled};
+    use chitra_enhance::finish::{Finish, Finished};
     use chitra_enhance::onnx::{Device, OnnxEngine};
     let (Some(_), Some(model)) = (
         std::env::var_os("ORT_DYLIB_PATH"),
@@ -937,14 +938,25 @@ fn shrinking_inside_the_model_matches_shrinking_afterwards() {
     if load(None).scale() != 4 {
         return;
     }
-    assert!(!load(None).shrink_anywhere(3), "only halving is done");
+    assert!(
+        !load(None).adjust_anywhere(3, Finish::default()),
+        "only halving is done"
+    );
+    let finishes = [(100, 0), (60, 0), (100, 50), (70, 30)]
+        .map(|(strength, sharpen)| Finish { strength, sharpen });
     // One tile, and several with a size that needs padding.
-    for (w, h, tile) in [(70usize, 45usize, None), (150, 90, Some(64))] {
+    for ((w, h, tile), finish) in [(70usize, 45usize, None), (150, 90, Some(64))]
+        .into_iter()
+        .flat_map(|size| finishes.map(|f| (size, f)))
+    {
         let mut inside = load(tile);
-        assert!(inside.shrink_anywhere(2), "the model can be changed");
+        assert!(
+            inside.adjust_anywhere(2, finish),
+            "the model can be changed"
+        );
         assert_eq!(inside.scale(), 2);
         assert!(inside.describe().contains("4x shrunk to 2x"));
-        let mut after = Rescaled::wrap(Box::new(load(tile)), 2);
+        let mut after = Finished::wrap(Rescaled::wrap(Box::new(load(tile)), 2), finish);
         // Slopes and hard edges.
         let picture: Vec<u8> = (0..w * h * 3)
             .map(|i| {
@@ -972,7 +984,7 @@ fn shrinking_inside_the_model_matches_shrinking_afterwards() {
             }
         }
         let psnr = 10.0 * (255.0f64 * 255.0 / (sum / n as f64).max(1e-9)).log10();
-        eprintln!("{w}x{h}: {psnr:.1} dB");
-        assert!(psnr > 45.0, "{w}x{h}: only {psnr:.1} dB alike");
+        eprintln!("{w}x{h} {finish:?}: {psnr:.1} dB");
+        assert!(psnr > 45.0, "{w}x{h} {finish:?}: only {psnr:.1} dB alike");
     }
 }
