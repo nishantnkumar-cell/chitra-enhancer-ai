@@ -17,6 +17,7 @@ pub mod photo;
 #[cfg(feature = "server")]
 pub mod server;
 pub mod shrink;
+pub mod steps;
 pub mod temporal;
 pub mod tiler;
 pub mod video;

@@ -28,6 +28,29 @@ pub struct Options {
     pub jxl_distance: f32,
     /// Allow replacing an existing output file (never the input).
     pub force: bool,
+    /// Only this part: left, top, width, height in pixels (kept inside the picture).
+    pub part: Option<[u32; 4]>,
+}
+
+/// `want` (left, top, width, height) moved and cut to fit a `w` x `h` picture.
+pub fn fit_part(want: [u32; 4], w: u32, h: u32) -> [u32; 4] {
+    let (pw, ph) = (want[2].clamp(1, w.max(1)), want[3].clamp(1, h.max(1)));
+    [
+        want[0].min(w - pw.min(w)),
+        want[1].min(h - ph.min(h)),
+        pw,
+        ph,
+    ]
+}
+
+fn cut(p: &Plane, part: [u32; 4]) -> Plane {
+    let [x, y, w, h] = fit_part(part, p.w as u32, p.h as u32).map(|v| v as usize);
+    let mut out = Plane::new(w, h, p.c);
+    for (row, to) in out.data.chunks_exact_mut(w * p.c).enumerate() {
+        let from = ((y + row) * p.w + x) * p.c;
+        to.copy_from_slice(&p.data[from..from + w * p.c]);
+    }
+    out
 }
 
 #[derive(Debug)]
@@ -67,9 +90,35 @@ pub fn decode(bytes: &[u8]) -> Result<Photo> {
     decode_with_limit(bytes, MAX_PIXELS)
 }
 
+/// The picture as it is meant to be seen, for showing on screen.
+pub fn view(bytes: &[u8]) -> Result<image::RgbImage> {
+    Ok(read(bytes, MAX_PIXELS)?.0.into_rgb8())
+}
+
 /// `decode` with its own size limit (the fuzzer uses a small one, so that it
 /// exercises the parsing rather than the memory a large picture rightly needs).
 pub fn decode_with_limit(bytes: &[u8], max_pixels: u64) -> Result<Photo> {
+    let (img, icc, exif) = read(bytes, max_pixels)?;
+    let had_alpha = img.color().has_alpha();
+    let rgb = img.into_rgb16(); // drops the original: less memory at the peak
+    let (w, h) = (rgb.width() as usize, rgb.height() as usize);
+    let data = rgb
+        .as_raw()
+        .iter()
+        .map(|&v| f32::from(v) / 65535.0)
+        .collect();
+    Ok(Photo {
+        plane: Plane { w, h, c: 3, data },
+        icc,
+        exif,
+        had_alpha,
+    })
+}
+
+/// The upright pixels, the colour profile and the EXIF (with the rotation removed).
+type Read = (DynamicImage, Option<Vec<u8>>, Option<Vec<u8>>);
+
+fn read(bytes: &[u8], max_pixels: u64) -> Result<Read> {
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = Limits::default();
     limits.max_alloc = Some(2 << 30);
@@ -98,20 +147,7 @@ pub fn decode_with_limit(bytes: &[u8], max_pixels: u64) -> Result<Photo> {
         let _ = Orientation::remove_from_exif_chunk(&mut e);
         e
     });
-    let had_alpha = img.color().has_alpha();
-    let rgb = img.into_rgb16(); // drops the original: less memory at the peak
-    let (w, h) = (rgb.width() as usize, rgb.height() as usize);
-    let data = rgb
-        .as_raw()
-        .iter()
-        .map(|&v| f32::from(v) / 65535.0)
-        .collect();
-    Ok(Photo {
-        plane: Plane { w, h, c: 3, data },
-        icc,
-        exif,
-        had_alpha,
-    })
+    Ok((img, icc, exif))
 }
 
 fn to_u16(p: &Plane) -> Vec<u16> {
@@ -170,7 +206,10 @@ pub fn run(o: &Options, bytes: &[u8], engine: &mut dyn Engine) -> Result<Summary
     if ext != "jxl" && ext != "png" {
         bail!("the output must end in .jxl or .png (16-bit)");
     }
-    let photo = decode(bytes)?;
+    let mut photo = decode(bytes)?;
+    if let Some(part) = o.part {
+        photo.plane = cut(&photo.plane, part);
+    }
     if photo.had_alpha {
         eprintln!("Note: transparency is not kept; the photo is written without it.");
     }
@@ -222,6 +261,7 @@ mod tests {
             output: d.join(name),
             jxl_distance: 1.0,
             force: false,
+            part: None,
         }
     }
 
@@ -247,6 +287,33 @@ mod tests {
         // The JPEG XL decodes back to the same size.
         let jxl = std::fs::read(d.path().join("out.jxl")).unwrap();
         assert!(jxl.starts_with(&[0xFF, 0x0A]) || jxl.starts_with(b"\0\0\0\x0cJXL "));
+    }
+
+    #[test]
+    fn only_a_part_can_be_enhanced_and_it_is_the_right_one() {
+        assert_eq!(fit_part([5, 6, 10, 8], 24, 16), [5, 6, 10, 8]);
+        assert_eq!(
+            fit_part([20, 14, 10, 8], 24, 16),
+            [14, 8, 10, 8],
+            "moved in"
+        );
+        assert_eq!(fit_part([3, 3, 99, 99], 24, 16), [0, 0, 24, 16], "cut down");
+        let mut p = Plane::new(6, 4, 3);
+        for (i, v) in p.data.iter_mut().enumerate() {
+            *v = (i / 3) as f32;
+        }
+        let c = cut(&p, [2, 1, 3, 2]);
+        assert_eq!((c.w, c.h), (3, 2));
+        let first: Vec<f32> = c.data.iter().step_by(3).copied().collect();
+        assert_eq!(first, [8.0, 9.0, 10.0, 14.0, 15.0, 16.0]);
+
+        let d = tempfile::tempdir().unwrap();
+        let bytes = png_bytes(24, 16);
+        std::fs::write(d.path().join("in.png"), &bytes).unwrap();
+        let mut o = opts(d.path(), "part.png");
+        o.part = Some([4, 4, 10, 6]);
+        let s = run(&o, &bytes, &mut Lanczos::new(2)).unwrap();
+        assert_eq!((s.in_size, s.out_size), ((10, 6), (20, 12)));
     }
 
     #[test]
@@ -351,6 +418,7 @@ mod tests {
             output: d.path().join("out.jxl"),
             jxl_distance: 1.0,
             force: false,
+            part: None,
         };
         run(&o, &bytes, &mut Lanczos::new(1)).unwrap();
         let jxl = std::fs::read(&o.output).unwrap();

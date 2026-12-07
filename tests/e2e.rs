@@ -855,6 +855,71 @@ fn three_options_are_tried_on_a_sample_and_nothing_else_is_touched() {
     assert!(run(&["--force"]).status.success());
 }
 
+#[test]
+fn a_still_shows_the_video_and_a_preview_can_start_anywhere() {
+    if !have_ffmpeg() {
+        eprintln!("ffmpeg not found: skipped");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let clip = d.path().join("clip.mp4");
+    make_clip(&clip);
+    let still = |at: &str, name: &str| {
+        let png = d.path().join(name);
+        let out = bin()
+            .arg("-i")
+            .arg(&clip)
+            .arg("-o")
+            .arg(&png)
+            .args(["--still", at])
+            .output()
+            .unwrap();
+        (out, png)
+    };
+    let (out, png) = still("1", "still.png");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let facts = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(chitra_enhance::job::parse_video)
+        .expect("a VIDEO line");
+    let picture = image::open(&png).unwrap();
+    assert!(facts.seconds > 1.0);
+    assert_eq!(
+        (picture.width(), picture.height()),
+        (facts.width, facts.height)
+    );
+    // Past the end still gives a frame; an existing file and a bad time do not.
+    assert!(still("9999", "late.png").0.status.success());
+    assert!(!still("1", "still.png").0.status.success());
+    assert!(!still("-1", "bad.png").0.status.success());
+    assert!(!still("1", "bad.mp4").0.status.success());
+
+    let preview = |at: &str| {
+        let o = d.path().join("p.mp4");
+        bin()
+            .arg("-i")
+            .arg(&clip)
+            .arg("-o")
+            .arg(&o)
+            .args(["--preview", "1", "--scale", "1", "--denoise", "off"])
+            .args(["--force", "--preview-at", at])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(preview("0"));
+    let first = std::fs::read(d.path().join("p.compare.png")).unwrap();
+    assert!(preview("9999"), "moved back to fit");
+    let last = std::fs::read(d.path().join("p.compare.png")).unwrap();
+    assert!(first != last, "another place in the video");
+    assert!(!preview("nan"));
+}
+
 /// Needs ORT_DYLIB_PATH and CHITRA_TEST_MODEL (a 4x upscaler).
 #[cfg(feature = "onnx")]
 #[test]

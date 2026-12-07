@@ -29,6 +29,8 @@ pub struct Settings {
     pub overwrite: bool,
     /// 1..=30 seconds tried by a preview.
     pub preview_secs: u32,
+    /// Where a preview starts, in seconds; None = the middle.
+    pub preview_at: Option<f64>,
     /// Video quality, lower is better; None = the codec's default.
     pub crf: Option<u32>,
     /// Largest tile in pixels (64..=1024); None = chosen from the GPU memory.
@@ -73,6 +75,7 @@ impl Default for Settings {
             jxl_distance: 1.0,
             overwrite: false,
             preview_secs: 5,
+            preview_at: None,
             crf: None,
             tile: None,
             chunk_secs: None,
@@ -298,6 +301,40 @@ impl Settings {
             self.preview_secs.clamp(1, 30).to_string(),
             "--force".into(),
         ]);
+        if let Some(at) = self.preview_at {
+            a.extend(["--preview-at".into(), format!("{:.2}", at.max(0.0))]);
+        }
+        a
+    }
+
+    /// Arguments that write one untouched frame to `out` (see `parse_video`).
+    pub fn still_args(&self, at: f64, out: &Path) -> Vec<String> {
+        let mut a = vec![
+            "-i".into(),
+            self.input.to_string_lossy().into_owned(),
+            "-o".into(),
+            out.to_string_lossy().into_owned(),
+            "--still".into(),
+            format!("{:.2}", at.max(0.0)),
+            "--force".into(),
+        ];
+        if crate::disc::source(&self.input).is_some()
+            && let Some(t) = &self.title
+            && t != "all"
+        {
+            a.extend(["--title".into(), t.clone()]);
+        }
+        a
+    }
+
+    /// Arguments that enhance only `part` (left, top, width, height) of a photo.
+    pub fn part_args(&self, part: [u32; 4], out: &Path) -> Vec<String> {
+        let mut s = self.clone();
+        s.output = out.to_path_buf();
+        s.overwrite = true;
+        let mut a = s.args();
+        let [x, y, w, h] = part;
+        a.extend(["--part".into(), format!("{x}:{y}:{w}:{h}")]);
         a
     }
 
@@ -446,6 +483,28 @@ pub fn parse_analysis(line: &str) -> Option<crate::analyze::Report> {
     serde_json::from_str(line.strip_prefix("ANALYSIS ")?).ok()
 }
 
+/// What `--still` says about a video.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Facts {
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub seconds: f64,
+    pub interlaced: bool,
+}
+
+/// `VIDEO 720 576 25.000 30.040 interlaced` -> the facts.
+pub fn parse_video(line: &str) -> Option<Facts> {
+    let mut it = line.strip_prefix("VIDEO ")?.split_whitespace();
+    Some(Facts {
+        width: it.next()?.parse().ok()?,
+        height: it.next()?.parse().ok()?,
+        fps: it.next()?.parse().ok()?,
+        seconds: it.next()?.parse().ok()?,
+        interlaced: it.next()? == "interlaced",
+    })
+}
+
 /// `TITLE 2 3600` -> (title 2, 3600 seconds).
 pub fn parse_title(line: &str) -> Option<(u32, f64)> {
     let mut it = line.strip_prefix("TITLE ")?.split_whitespace();
@@ -512,6 +571,39 @@ mod tests {
             output: "/v/old-enhanced.mp4".into(),
             ..Settings::default()
         }
+    }
+
+    #[test]
+    fn stills_parts_and_the_place_of_a_preview_reach_the_command_line() {
+        let mut s = Settings {
+            input: "clip.avi".into(),
+            ..Default::default()
+        };
+        assert!(!s.preview_args().contains(&"--preview-at".to_string()));
+        s.preview_at = Some(12.0);
+        let a = s.preview_args().join(" ");
+        assert!(a.contains("--preview-at 12.00"), "{a}");
+        assert!(!s.args().contains(&"--preview-at".to_string()));
+        let a = s.still_args(3.5, Path::new("f.png")).join(" ");
+        assert!(a.contains("-o f.png --still 3.50"), "{a}");
+        assert_eq!(
+            parse_video("VIDEO 720 576 25.000 30.040 interlaced"),
+            Some(Facts {
+                width: 720,
+                height: 576,
+                fps: 25.0,
+                seconds: 30.04,
+                interlaced: true
+            })
+        );
+        assert_eq!(parse_video("VIDEO 720"), None);
+        s.input = "p.jpg".into();
+        let a = s.part_args([1, 2, 30, 40], Path::new("t.png")).join(" ");
+        assert!(a.contains("-o t.png"), "{a}");
+        assert!(
+            a.contains("--force") && a.ends_with("--part 1:2:30:40"),
+            "{a}"
+        );
     }
 
     #[test]

@@ -55,8 +55,9 @@ what it measured and suggests. Previews can be 1 to 30 seconds (`--preview`).
 nothing, and suggests settings with the reasons: whether it is interlaced, how much
 noise there really is, whether to use the AI upscaler or five-frame denoiser, and
 the matching command line. It also reports what it can see but not yet correct
-(a possible colour cast, blown-out whites). The window has **Analyse and
-suggest settings**, which fills the settings in; every one can still be changed.
+(a possible colour cast, blown-out whites). The window does this for
+every video you open; **Use suggestions** fills them in, and every one can still be
+changed.
 
 ### Black edges and colour casts
 
@@ -115,23 +116,25 @@ it does, how long the whole video would take, and the command to run it. The
 samples, a before/after still for each and one picture of all three side by side
 go into `tape-options/`. One is marked as suggested from the measurements; which
 looks best is for you to judge. `--preview N` sets the sample length (1 to 30 s,
-default 5). The window has **Find the 3 best options**, with **Use these
+default 5). The window has **Compare 3 ways**, with **Use these
 settings** on each.
 
 ## Trying settings first
 
 `--preview 5` processes only 5 seconds from the middle of the video with your real
 settings and writes the short clip plus a before/after still (`<name>.compare.png`),
-so you can judge noise level, scale and model in seconds. The window has a
-**Preview 5 s** button that shows the still. A preview never overwrites a
+so you can judge noise level, scale and model in seconds. `--preview-at 90` takes
+them from 90 seconds in instead. For a photo, `--part X:Y:W:H` enhances only that
+part. The window has a slider for the place, and shows the original and the result
+with a line to drag between them. A preview never overwrites a
 finished result (the window uses `<name>-preview.mp4`; the command line asks for
 `--force`).
 
 ## Whole folders
 
 `chitra-enhance -i tapes/ -o tapes-enhanced/ ...` processes every photo and video in
-a folder, one after the other, with the same settings (the window has *Choose a
-folder…*). Results land in the output folder as `<name>-enhanced.mp4` (video) or
+a folder, one after the other, with the same settings (in the window:
+*DVD or folder* for videos, *Add a folder* for pictures). Results land in the output folder as `<name>-enhanced.mp4` (video) or
 `.jxl` (photo). A file whose result already exists is skipped, so an interrupted
 batch continues where it stopped (a half-done video resumes inside its own work
 folder); `--force` redoes everything. One bad file is reported and the rest carry
@@ -149,8 +152,9 @@ that also opens videos, DVD images and photos. To uninstall, delete
 
 `cargo build --release --features gui,onnx,server` makes two programs, `chitra-enhance`
 (command line) and `chitra-enhance-gui` (a window; keep them in the same folder).
-Pick a video or photo, tick *Five-frame AI denoising* for camcorder noise, press
-Start. Stop keeps every finished chunk, and Continue picks up where it left off.
+It has a screen for video and one for pictures, in a light or a dark look. The steps
+(extract, transform, convert with AI, finish, save) are listed in order, and each
+shows its own options. Stop keeps every finished chunk, and Continue picks up where it left off.
 The window finds models in `~/.local/share/chitra-enhance/models`
 (`%LOCALAPPDATA%\chitra-enhance\models` on Windows) and shows the exact command
 line it runs, so anything done in the window can be repeated in a script.
