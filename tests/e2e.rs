@@ -1054,6 +1054,59 @@ fn a_picture_that_starts_after_the_sound_stays_in_step_across_chunks() {
     }
 }
 
+/// ffmpeg cannot find the exact place in a DVD's kind of file: it starts with the next
+/// whole picture after it, up to half a second late.
+#[test]
+fn chunks_of_a_dvd_file_join_without_a_frozen_picture() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let i = d.path().join("in.mpg");
+    let st = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg("testsrc2=size=160x120:rate=25:duration=8")
+        .args(["-c:v", "mpeg2video", "-q:v", "2", "-g", "15", "-bf", "2"])
+        .args(["-f", "dvd"])
+        .arg(&i)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let make = |name: &str, secs: &str| {
+        let o = d.path().join(name);
+        let r = bin()
+            .arg("-i")
+            .arg(&i)
+            .arg("-o")
+            .arg(&o)
+            .args(["--denoise", "off", "--scale", "1", "--codec", "h264"])
+            .args(["--encoder", "cpu", "--crf", "5", "--chunk-seconds", secs])
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        o
+    };
+    let (whole, joined) = (make("whole.mkv", "60"), make("joined.mkv", "1.9"));
+    assert_eq!(frames(&whole).0, frames(&joined).0);
+    let r = Command::new("ffmpeg")
+        .args(["-hide_banner", "-i"])
+        .arg(&whole)
+        .arg("-i")
+        .arg(&joined)
+        .args(["-lavfi", "psnr=stats_file=-", "-f", "null", "-"])
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&r.stdout).into_owned();
+    let psnr = |l: &str| -> Option<f64> {
+        let v = l.split("psnr_avg:").nth(1)?.split_whitespace().next()?;
+        v.parse().ok()
+    };
+    let each: Vec<f64> = log.lines().filter_map(psnr).collect();
+    assert!(each.len() >= 195, "{}", each.len());
+    let wrong = each.iter().filter(|v| **v < 35.0).count();
+    assert_eq!(wrong, 0, "frames out of place: {each:?}");
+}
+
 /// Stands in for the Python that runs QTGMC: passes the frames on as they are.
 #[cfg(unix)]
 #[test]

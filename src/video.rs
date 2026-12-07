@@ -510,10 +510,17 @@ impl Options {
                 "yuv420p",
             ),
         };
+        // Started early, with what comes before `start` dropped.
+        let early = start.min(SEEK_MARGIN);
+        let filters = if early > 0.0 {
+            format!("trim=start={early:.6},setpts=PTS-{early:.6}/TB,{filters}")
+        } else {
+            filters
+        };
         let mut dec = ffmpeg();
-        dec.args(["-nostdin", "-ss", &format!("{start:.6}")]);
+        dec.args(["-nostdin", "-ss", &format!("{:.6}", start - early)]);
         if let Span::Seconds(d) = span {
-            dec.args(["-t", &format!("{d:.6}")]);
+            dec.args(["-t", &format!("{:.6}", early + d)]);
         }
         dec.arg("-i")
             .arg(&self.input)
@@ -856,6 +863,11 @@ fn finished<T>(stage: ScopedJoinHandle<'_, T>) -> T {
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
+/// In some files (DVD, transport streams) ffmpeg cannot find the exact place and
+/// starts with the next whole picture after it, up to a second late. So it is sent
+/// this many seconds before the place.
+const SEEK_MARGIN: f64 = 3.0;
+
 /// How much of the video a chunk takes from its start.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Span {
@@ -1021,7 +1033,13 @@ fn run_chunk(
 fn assemble(o: &Options, info: &VideoInfo, work: &Path, chunks: usize) -> Result<()> {
     let list = work.join("list.txt");
     let mut text = String::new();
-    for i in 0..chunks {
+    // The last chunk is empty when the video is a little shorter than it says.
+    let empty = |i: &usize| {
+        work.join(chunk_name(*i))
+            .metadata()
+            .is_ok_and(|m| m.len() == 0)
+    };
+    for i in (0..chunks).filter(|i| !empty(i)) {
         text.push_str(&format!("file '{}'\n", chunk_name(i)));
     }
     std::fs::write(&list, text)?;
@@ -1363,6 +1381,8 @@ pub fn run(
             &bar,
             &mut busy,
         ) {
+            // The encoder leaves a broken file when it is given no frames.
+            Ok(0) if i > 0 => std::fs::write(&part, [])?,
             Ok(n) => frames += n,
             Err(e) if e.downcast_ref::<Stopped>().is_some() => {
                 bar.abandon();
