@@ -1162,3 +1162,84 @@ fn qtgmc_runs_between_two_ffmpegs_and_its_failure_is_not_hidden() {
     assert!(!r.status.success());
     assert!(String::from_utf8_lossy(&r.stderr).contains("QTGMC failed"));
 }
+
+/// A stand-in for FlashVSR that returns each clip only once it has all of it, with
+/// every pixel doubled, as the real one returns frames long after they went in.
+#[cfg(unix)]
+#[test]
+fn flashvsr_serves_every_chunk_from_one_process_and_its_failure_is_not_hidden() {
+    use std::os::unix::fs::PermissionsExt;
+    if !have_ffmpeg() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let (i, o) = (d.path().join("in.mp4"), d.path().join("out.mkv"));
+    make_clip(&i);
+    let install = |name: &str, per_clip: &str| {
+        let f = d.path().join(name);
+        for part in ["venv/bin", "src/ckpts/turbo"] {
+            std::fs::create_dir_all(f.join(part)).unwrap();
+        }
+        std::fs::write(f.join("src/ckpts/turbo/dit.safetensors"), "").unwrap();
+        // Arguments: -I -X utf8 -c <script> folder width height scale colours.
+        let body = format!(
+            "#!/usr/bin/env python3
+import sys
+folder, w, h, s = sys.argv[6], *map(int, sys.argv[7:10])
+open(folder + '/starts', 'a').write(sys.argv[10] + '\\n')
+i, o = sys.stdin.buffer, sys.stdout.buffer
+o.write(b'ready\\n'); o.flush()
+while i.read(1) == b'\\1':
+    clip = [i.read(w * h * 3)]
+    while i.read(1) == b'\\1':
+        clip.append(i.read(w * h * 3))
+    {per_clip}
+    for f in clip:
+        for y in range(h):
+            row = f[y * w * 3:(y + 1) * w * 3]
+            o.write(b''.join(row[x:x + 3] * s for x in range(0, w * 3, 3)) * s)
+    o.flush()
+"
+        );
+        let p = f.join("venv/bin/python");
+        std::fs::write(&p, body).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        f
+    };
+    let run = |folder: &Path, more: &[&str]| {
+        let r = bin()
+            .arg("-i")
+            .arg(&i)
+            .arg("-o")
+            .arg(&o)
+            .args(["--force", "--restart", "--chunk-seconds", "2"])
+            .args(["--model", "flashvsr", "--flashvsr-folder"])
+            .arg(folder)
+            .args(more)
+            .output()
+            .unwrap();
+        (
+            r.status.success(),
+            String::from_utf8_lossy(&r.stderr).into_owned(),
+        )
+    };
+    let good = install("good", "pass");
+    let (ok, log) = run(&good, &["--smooth", "50", "--ai-strength", "50"]);
+    assert!(ok && log.contains("FlashVSR 2x"), "{log}");
+    assert_eq!(frames(&o).0, "320,240,75");
+    let starts = || std::fs::read_to_string(good.join("starts")).unwrap();
+    assert_eq!(starts(), "source\n", "one process for all three chunks");
+    let (ok, log) = run(&good, &["--flashvsr-colours", "model", "--scale", "1"]);
+    assert!(ok, "{log}");
+    assert_eq!(frames(&o).0, "160,120,75");
+    assert_eq!(starts(), "source\nmodel\n");
+
+    // Breaks off: the job fails rather than leaving a short video.
+    let (ok, log) = run(&install("dies", "sys.exit('no memory')"), &[]);
+    assert!(
+        !ok && log.contains("no memory") && log.contains("FlashVSR failed"),
+        "{log}"
+    );
+    let (ok, log) = run(&d.path().join("nowhere"), &[]);
+    assert!(!ok && log.contains("optional extra"), "{log}");
+}

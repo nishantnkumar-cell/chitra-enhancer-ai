@@ -5,6 +5,7 @@ pub mod disc;
 pub mod engine;
 pub mod ffmpeg;
 pub mod finish;
+pub mod flashvsr;
 pub mod infer;
 pub mod inspector;
 pub mod job;

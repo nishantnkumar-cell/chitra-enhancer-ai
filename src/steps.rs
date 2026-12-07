@@ -52,6 +52,8 @@ pub fn model_name(p: &Path) -> (String, &'static str) {
         ("Nomos SPAN".into(), "Gentle and fast")
     } else if low.contains("realesr-general") {
         ("Real-ESRGAN".into(), "Smoother, hides more noise")
+    } else if low == crate::flashvsr::NAME {
+        ("FlashVSR".into(), "Invents detail, very slow")
     } else if low.contains("fastdvdnet") {
         ("FastDVDnet".into(), "Removes noise using five frames")
     } else {

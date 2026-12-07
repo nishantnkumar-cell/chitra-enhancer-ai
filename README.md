@@ -112,6 +112,33 @@ QTGMC. On Linux and macOS, or for an installation somewhere else, name a Python 
 has VapourSynth, havsfunc, MVTools, znedi3 and fmtconv with `--qtgmc-python`. Only
 Windows has been tried.
 
+### FlashVSR, for a sharp look that is not faithful
+
+`--model flashvsr` uses [FlashVSR+](https://github.com/OpenImagingLab/FlashVSR_Plus), a
+generative model. It **draws detail that was never filmed**: hair, cloth and faces come
+out sharp, but a small or blurred face can become someone else's. Use Natural when the
+footage should stay true, and try `--preview` before a whole video.
+
+On a PC with an RTX 4070 Ti (12 GB), 16 s of PAL tape enlarged 2x took 200 to 220 s,
+loading included, so an hour of tape takes about 12 hours. It uses nearly all of that
+card's memory; a larger picture or a smaller card may not work.
+
+It is an optional extra of about 12 GB and needs an NVIDIA card. On Windows, with
+[uv](https://docs.astral.sh/uv/) installed:
+
+```powershell
+.\install-flashvsr.ps1
+```
+
+It goes into `%LOCALAPPDATA%\chitra-enhance\flashvsr`, for your user only; delete that
+folder to remove it. The window then offers it in the Convert step for video. The program
+and its weights are Apache-2.0 and come from their authors' pages, with the weights checked
+against known checksums. `--flashvsr-colours model` keeps the model's own colours in place
+of the video's, and `--flashvsr-folder` names an installation somewhere else. It starts
+afresh with each chunk, so fine detail can change slightly every 30 s; a larger
+`--chunk-seconds` makes that rarer, and stopping then loses more work. Only Windows has
+been tried.
+
 ### Smoothing over time
 
 `--smooth 0..100` calms the shimmer that an AI model leaves because it draws fine

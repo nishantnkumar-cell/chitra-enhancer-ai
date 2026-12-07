@@ -56,6 +56,23 @@ impl Finish {
         self.sharpen.min(100) as f32 / 50.0
     }
 
+    /// Adjusts `out`, which a model made from `src`.
+    pub fn apply(self, resizer: &mut Resizer, src: &Plane, mut out: Plane) -> Result<Plane> {
+        out.data.par_iter_mut().for_each(|v| *v = v.clamp(0.0, 1.0));
+        let share = self.share();
+        if share < 1.0 {
+            let plain = resize_plane(resizer, src, out.w, out.h)?;
+            out.data
+                .par_iter_mut()
+                .zip(plain.data.par_iter())
+                .for_each(|(v, p)| *v = *v * share + p * (1.0 - share));
+        }
+        if self.sharpen > 0 {
+            out = sharpen(&out, self.amount());
+        }
+        Ok(out)
+    }
+
     /// For the log, and to tell unfinished runs with other settings apart.
     pub fn describe(self) -> String {
         format!("AI strength {}, sharpen {}", self.strength, self.sharpen)
@@ -157,20 +174,8 @@ impl Engine for Finished {
     }
 
     fn process_plane(&mut self, src: &Plane) -> Result<Plane> {
-        let mut out = self.inner.process_plane(src)?;
-        out.data.par_iter_mut().for_each(|v| *v = v.clamp(0.0, 1.0));
-        let share = self.finish.share();
-        if share < 1.0 {
-            let plain = resize_plane(&mut self.resizer, src, out.w, out.h)?;
-            out.data
-                .par_iter_mut()
-                .zip(plain.data.par_iter())
-                .for_each(|(v, p)| *v = *v * share + p * (1.0 - share));
-        }
-        if self.finish.sharpen > 0 {
-            out = sharpen(&out, self.finish.amount());
-        }
-        Ok(out)
+        let out = self.inner.process_plane(src)?;
+        self.finish.apply(&mut self.resizer, src, out)
     }
 }
 

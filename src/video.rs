@@ -798,28 +798,6 @@ fn denoise_stage(
     }
 }
 
-/// Passes on each frame as it was and enlarged.
-fn enlarge_stage(
-    engine: &mut dyn Engine,
-    (w, h): (usize, usize),
-    from: Receiver<Vec<u8>>,
-    to: SyncSender<(Vec<u8>, Vec<u8>)>,
-) -> Result<Duration> {
-    let mut busy = Duration::ZERO;
-    for frame in from {
-        if STOP.load(Ordering::Relaxed) {
-            break;
-        }
-        let started = Instant::now();
-        let better = engine.process(&frame, w, h)?;
-        busy += started.elapsed();
-        if to.send((frame, better)).is_err() {
-            break;
-        }
-    }
-    Ok(busy)
-}
-
 /// Steadies the enlarged frames, or just passes them on.
 fn smooth_stage(
     mut smoother: Option<Smoother>,
@@ -960,7 +938,7 @@ fn run_chunk(
             }
             None => (None, raw),
         };
-        let enlarger = s.spawn(move || enlarge_stage(engine, (w, h), clean, pair_to));
+        let enlarger = s.spawn(move || engine.clip((w, h), clean, pair_to));
         let steadier = s.spawn(move || smooth_stage(smoother, pair, big_to));
         // Leaving this loop drops `big`, which stops the stages one by one.
         for better in big {

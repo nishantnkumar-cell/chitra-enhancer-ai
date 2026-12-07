@@ -6,6 +6,8 @@ use clap::{Parser, ValueEnum};
 
 use chitra_enhance::engine::{Engine, Lanczos};
 use chitra_enhance::ffmpeg::{self, Tools};
+use chitra_enhance::finish::Finish;
+use chitra_enhance::flashvsr::{self, Colours, FlashVsr};
 use chitra_enhance::video::{
     self, Codec, Deinterlace, Deinterlacer, Denoise, Encoder, Options, Stopped,
 };
@@ -127,8 +129,17 @@ struct Args {
     grain: Option<u32>,
     /// An ONNX upscaling model (FP16 or FP32, RGB in 0..1, NCHW). Its own scale
     /// is used. Needs ORT_DYLIB_PATH and a build with `--features onnx`.
+    /// Or the word `flashvsr`, for video only: it draws new, sharp detail that was
+    /// not in the original, faces included, and is very slow. It is an optional
+    /// extra to install (see the README).
     #[arg(long)]
     model: Option<PathBuf>,
+    /// FlashVSR only: whose colours the result has.
+    #[arg(long, value_enum, default_value_t = Colours::Source)]
+    flashvsr_colours: Colours,
+    /// The folder FlashVSR is in, if it is not the usual one.
+    #[arg(long, value_name = "FOLDER")]
+    flashvsr_folder: Option<PathBuf>,
     /// A five-frame video denoising ONNX model (FastDVDnet; see
     /// scripts/export_fastdvdnet.py). It looks at neighbouring frames, so it
     /// removes camcorder noise far better than the single-frame `--denoise`
@@ -1213,14 +1224,25 @@ fn make_engine(a: &Args, model: Option<&std::path::Path>, photo: bool) -> Result
     let Some(model) = model else {
         return Ok(Box::new(Lanczos::new(a.scale.unwrap_or(2))));
     };
+    let finish = Finish {
+        strength: a.ai_strength,
+        sharpen: a.ai_sharpen,
+    };
+    if model.as_os_str() == flashvsr::NAME {
+        if photo {
+            bail!("FlashVSR is for video only; choose another --model for photos");
+        }
+        return Ok(Box::new(FlashVsr::new(
+            a.flashvsr_folder.clone(),
+            a.scale.unwrap_or(2),
+            a.flashvsr_colours,
+            finish,
+        )?));
+    }
     #[cfg(feature = "onnx")]
     {
         use chitra_enhance::engine::Rescaled;
-        use chitra_enhance::finish::{Finish, Finished};
-        let finish = Finish {
-            strength: a.ai_strength,
-            sharpen: a.ai_sharpen,
-        };
+        use chitra_enhance::finish::Finished;
         let memory = a.vram_budget * 1024;
         let mut e = chitra_enhance::onnx::OnnxEngine::load(model, a.device, memory, a.tile_size)?;
         let target = a.scale.unwrap_or(e.scale());
@@ -1235,7 +1257,7 @@ fn make_engine(a: &Args, model: Option<&std::path::Path>, photo: bool) -> Result
     }
     #[cfg(not(feature = "onnx"))]
     {
-        let _ = (model, photo, a.ai_strength, a.ai_sharpen);
+        let _ = (model, photo, finish);
         bail!(
             "this build has no AI model support: rebuild with `cargo build --release --features onnx`"
         )

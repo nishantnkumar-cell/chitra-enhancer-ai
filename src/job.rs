@@ -63,6 +63,8 @@ pub struct Settings {
     pub ai_strength: u32,
     /// 0..=100: sharpening as part of the AI step.
     pub ai_sharpen: u32,
+    /// FlashVSR only: "source" or "model".
+    pub flashvsr_colours: String,
 }
 
 impl Default for Settings {
@@ -102,6 +104,7 @@ impl Default for Settings {
             smooth: 0,
             ai_strength: 100,
             ai_sharpen: 0,
+            flashvsr_colours: "source".into(),
         }
     }
 }
@@ -369,6 +372,12 @@ impl Settings {
         ]
     }
 
+    pub fn uses_flashvsr(&self) -> bool {
+        self.model
+            .as_ref()
+            .is_some_and(|m| m.as_os_str() == crate::flashvsr::NAME)
+    }
+
     /// Arguments for `chitra-enhance` (without the program name).
     pub fn args(&self) -> Vec<String> {
         let s = |p: &Path| p.to_string_lossy().into_owned();
@@ -388,6 +397,9 @@ impl Settings {
             }
             if self.ai_sharpen > 0 {
                 a.extend(["--ai-sharpen".into(), self.ai_sharpen.to_string()]);
+            }
+            if self.uses_flashvsr() && self.flashvsr_colours != "source" {
+                a.extend(["--flashvsr-colours".into(), self.flashvsr_colours.clone()]);
             }
         }
         a.extend(["--device".into(), self.device.clone()]);
@@ -623,6 +635,22 @@ mod tests {
         }
         (s.ai_strength, s.ai_sharpen) = (100, 0);
         assert!(!s.args().join(" ").contains("--ai-"));
+    }
+
+    #[test]
+    fn the_colours_are_sent_only_with_flashvsr() {
+        let mut s = video();
+        s.flashvsr_colours = "model".into();
+        s.model = Some("m.onnx".into());
+        assert!(!s.args().join(" ").contains("flashvsr"));
+        s.model = Some(crate::flashvsr::NAME.into());
+        let a = s.args().join(" ");
+        assert!(
+            a.contains("--model flashvsr --flashvsr-colours model"),
+            "{a}"
+        );
+        s.flashvsr_colours = "source".into();
+        assert!(!s.args().join(" ").contains("--flashvsr-colours"));
     }
 
     #[test]
