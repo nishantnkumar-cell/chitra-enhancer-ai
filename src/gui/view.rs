@@ -49,6 +49,28 @@ fn fit(ctx: &egui::Context, img: RgbImage) -> RgbImage {
     )
 }
 
+/// The picture as it will be with this much brightness added.
+pub fn brighter(img: &RgbImage, strength: u32) -> RgbImage {
+    let mut out = img.clone();
+    if strength == 0 {
+        return out;
+    }
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let size = (img.as_raw().len() / 3).div_ceil(cores).max(1) * 3;
+    std::thread::scope(|s| {
+        for part in out.as_mut().chunks_mut(size) {
+            s.spawn(move || {
+                for p in part.as_chunks_mut::<3>().0 {
+                    let c = p.map(|v| f32::from(v) / 255.0);
+                    let c = chitra_enhance::photo::brighter(c, strength);
+                    *p = c.map(|v| (v * 255.0).round() as u8);
+                }
+            });
+        }
+    });
+    out
+}
+
 pub fn texture(ctx: &egui::Context, name: &str, img: RgbImage) -> TextureHandle {
     let img = fit(ctx, img);
     let size = [img.width() as usize, img.height() as usize];

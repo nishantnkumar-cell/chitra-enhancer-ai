@@ -1243,3 +1243,61 @@ while i.read(1) == b'\\1':
     let (ok, log) = run(&d.path().join("nowhere"), &[]);
     assert!(!ok && log.contains("optional extra"), "{log}");
 }
+
+/// A stand-in for SeedVR2 that writes the photo with a size of its own choosing.
+#[cfg(unix)]
+#[test]
+fn seedvr2_enlarges_a_photo_exactly_and_its_failure_is_not_hidden() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let (i, o) = (d.path().join("in.png"), d.path().join("out.png"));
+    let px: Vec<u8> = (0..45 * 30 * 3).map(|i| (i % 251) as u8).collect();
+    image::save_buffer(&i, &px, 45, 30, image::ColorType::Rgb8).unwrap();
+    // The stand-in returns this, a little too large.
+    image::save_buffer(
+        d.path().join("big.png"),
+        &vec![90u8; 144 * 96 * 3],
+        144,
+        96,
+        image::ColorType::Rgb8,
+    )
+    .unwrap();
+    let install = |name: &str, body: &str| {
+        let f = d.path().join(name);
+        let weights = f.join("src/models/SEEDVR2");
+        std::fs::create_dir_all(f.join("venv/bin")).unwrap();
+        std::fs::create_dir_all(&weights).unwrap();
+        std::fs::write(weights.join("seedvr2_ema_3b_fp8_e4m3fn.safetensors"), "").unwrap();
+        // Arguments: -I -X utf8 -c <script> folder in out short-side.
+        let p = f.join("venv/bin/python");
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        f
+    };
+    let run = |folder: &Path, input: &Path| {
+        let r = bin()
+            .arg("-i")
+            .arg(input)
+            .arg("-o")
+            .arg(&o)
+            .args(["--force", "--scale", "3", "--ai-strength", "80"])
+            .args(["--model", "seedvr2", "--seedvr2-folder"])
+            .arg(folder)
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&r.stderr).into_owned();
+        (r.status.success(), log)
+    };
+    let good = install("good", r#"[ "$9" = 90 ] && cp "$6/../big.png" "$8""#);
+    let (ok, log) = run(&good, &i);
+    assert!(ok && log.contains("SeedVR2 3x"), "{log}");
+    assert_eq!(image::image_dimensions(&o).unwrap(), (135, 90));
+
+    let (ok, log) = run(&install("dies", "echo no memory >&2; exit 3"), &i);
+    assert!(
+        !ok && log.contains("no memory") && log.contains("SeedVR2 failed"),
+        "{log}"
+    );
+    let (ok, log) = run(&d.path().join("nowhere"), &i);
+    assert!(!ok && log.contains("models get seedvr2"), "{log}");
+}

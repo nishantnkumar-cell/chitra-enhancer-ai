@@ -34,6 +34,7 @@ fn combo(ui: &mut Ui, id: &str, value: &mut String, all: &[(&str, &str)]) {
         .to_string();
     egui::ComboBox::from_id_salt(id)
         .selected_text(shown)
+        .truncate()
         .show_ui(ui, |ui| {
             for (v, name) in all {
                 ui.selectable_value(value, v.to_string(), *name);
@@ -41,31 +42,54 @@ fn combo(ui: &mut Ui, id: &str, value: &mut String, all: &[(&str, &str)]) {
         });
 }
 
+/// A list to choose a model from that takes what is left of the row, however
+/// long the names are.
+fn model_list(ui: &mut Ui, id: &str, value: &mut Option<PathBuf>, none: &str, all: &[PathBuf]) {
+    let p = palette(ui.ctx());
+    let chosen = value
+        .as_deref()
+        .map_or((none.to_string(), ""), steps::model_name);
+    // The width is only a minimum, so the text is cut to fit.
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(chosen.0)
+        .width(ui.available_width())
+        .truncate()
+        .show_ui(ui, |ui| {
+            for m in all {
+                let (name, what) = steps::model_name(m);
+                let same = |q: &&PathBuf| steps::model_name(q).0 == name;
+                // Two files with the same name: say which is which.
+                let what = if all.iter().filter(same).count() > 1 {
+                    m.file_name().unwrap_or_default().to_string_lossy()
+                } else {
+                    what.into()
+                };
+                let on = value.as_ref() == Some(m);
+                let what = RichText::new(what).small().color(p.muted);
+                let r = ui.add(egui::Button::selectable(on, (name, what)));
+                if r.on_hover_text(m.display().to_string()).clicked() {
+                    *value = Some(m.clone());
+                }
+            }
+            ui.selectable_value(value, None, none);
+        });
+}
+
 /// A model choice: pick from the library, or any other .onnx file.
 fn model_pick(ui: &mut Ui, label: &str, value: &mut Option<PathBuf>, library: &[PathBuf]) {
-    let name = |p: &Path| {
-        p.file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned()
-    };
     ui.label(label);
     ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt(label)
-            .selected_text(value.as_deref().map_or("None".into(), name))
-            .width(ui.available_width() - 84.0)
-            .truncate()
-            .show_ui(ui, |ui| {
-                ui.selectable_value(value, None, "None");
-                for p in library {
-                    ui.selectable_value(value, Some(p.clone()), name(p));
-                }
-            });
-        if ui.button("Other…").clicked()
-            && let Some(p) = pick_file(label, &["onnx"])
-        {
-            *value = Some(p);
-        }
+        // The button first, so that the list cannot push it out.
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui.button("Other…").clicked()
+                && let Some(p) = pick_file(label, &["onnx"])
+            {
+                *value = Some(p);
+            }
+            let mut all = library.to_vec();
+            all.extend(value.clone().filter(|v| !library.contains(v)));
+            model_list(ui, label, value, "None", &all);
+        });
     });
 }
 
@@ -91,17 +115,20 @@ impl App {
                     .inner_margin(Margin::symmetric(20, 12)),
             )
             .show(root, |ui| self.footer(ui));
-        Panel::left("steps")
-            .exact_size(270.0)
-            .resizable(false)
-            .frame(
-                Frame::new()
-                    .fill(p.ground)
-                    .inner_margin(Margin::symmetric(14, 18)),
-            )
-            .show(root, |ui| {
-                ScrollArea::vertical().show(ui, |ui| self.steps_panel(ui));
-            });
+        // A picture is one step: everything is on the right.
+        if !self.picture {
+            Panel::left("steps")
+                .exact_size(270.0)
+                .resizable(false)
+                .frame(
+                    Frame::new()
+                        .fill(p.ground)
+                        .inner_margin(Margin::symmetric(14, 18)),
+                )
+                .show(root, |ui| {
+                    ScrollArea::vertical().show(ui, |ui| self.steps_panel(ui));
+                });
+        }
         Panel::right("options")
             .exact_size(340.0)
             .resizable(false)
@@ -113,8 +140,14 @@ impl App {
             .show(root, |ui| {
                 ScrollArea::vertical().show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 10.0;
-                    ui.heading(self.sc.step.name());
-                    ui.add_enabled_ui(self.run.is_none(), |ui| self.options_panel(ui));
+                    ui.add_enabled_ui(self.run.is_none(), |ui| {
+                        if self.picture {
+                            self.picture_panel(ui);
+                        } else {
+                            ui.heading(self.sc.step.name());
+                            self.options_panel(ui);
+                        }
+                    });
                 });
             });
         egui::CentralPanel::default()
@@ -165,7 +198,7 @@ impl App {
             ui.add_space(14.0);
             let mut picture = self.picture;
             ui.add_enabled_ui(idle, |ui| {
-                choices(ui, &mut picture, &[(false, "Video"), (true, "Picture")]);
+                choices(ui, &mut picture, &[(false, "Video"), (true, "Photo")]);
             })
             .response
             .on_disabled_hover_text("Wait for the job to finish, or stop it");
@@ -241,12 +274,14 @@ impl App {
                 }
                 todo.add_pictures = vec![d];
             }
-            if ghost(ui, true, "Add pictures…").clicked()
+            if ghost(ui, true, "Add photos…").clicked()
                 && let Some(v) = rfd::FileDialog::new()
                     .set_title("Choose pictures")
                     .add_filter(
                         "Pictures",
-                        &["jpg", "jpeg", "png", "webp", "bmp", "gif", "tif", "tiff"],
+                        &[
+                            "jpg", "jpeg", "png", "webp", "bmp", "gif", "tif", "tiff", "jxl",
+                        ],
                     )
                     .pick_files()
             {
@@ -282,13 +317,13 @@ impl App {
     fn steps_panel(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 6.0;
         note(ui, "Steps, in order");
-        for (n, step) in self.steps().iter().enumerate() {
-            let sub = steps::summary(*step, &self.sc.s, self.picture);
+        for (n, step) in steps::VIDEO.iter().enumerate() {
+            let sub = steps::summary(*step, &self.sc.s);
             if card(ui, Some(n + 1), step.name(), &sub, self.sc.step == *step).clicked() {
                 self.sc.step = *step;
             }
         }
-        if self.picture || self.sc.s.input.as_os_str().is_empty() {
+        if self.sc.s.input.as_os_str().is_empty() {
             return;
         }
         ui.add_space(8.0);
@@ -331,36 +366,12 @@ impl App {
     }
 
     fn options_panel(&mut self, ui: &mut Ui) {
-        match (self.sc.step, self.picture) {
-            (Step::Extract, false) => self.video_extract(ui),
-            (Step::Extract, true) => {
-                if let Some(f) = &self.sc.photo {
-                    ui.label(&f.about);
-                }
-                note(
-                    ui,
-                    "The picture is read at full precision. Its colour profile and details \
-                     such as the date are kept, and it is turned upright.",
-                );
-            }
-            (Step::Transform, false) => self.video_transform(ui),
-            (Step::Transform, true) => {
-                model_pick(
-                    ui,
-                    "JPEG clean-up model",
-                    &mut self.sc.s.model_compressed,
-                    &self.library,
-                );
-                note(
-                    ui,
-                    "Used instead of the AI model of step 3 for JPEGs of quality below about 85. \
-                     None: every picture gets the same model.",
-                );
-            }
-            (Step::Convert, _) => self.convert(ui),
-            (Step::Finish, _) => self.finish(ui),
-            (Step::Save, false) => self.video_save(ui),
-            (Step::Save, true) => self.picture_save(ui),
+        match self.sc.step {
+            Step::Extract => self.video_extract(ui),
+            Step::Transform => self.video_transform(ui),
+            Step::Convert => self.convert(ui),
+            Step::Finish => self.finish(ui),
+            Step::Save => self.video_save(ui),
         }
     }
 
@@ -557,14 +568,13 @@ impl App {
     }
 
     fn convert(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
         note(ui, "AI model");
         let chosen = self.sc.s.model.clone();
         let mut models = steps::upscalers(&self.library, self.fp16, chosen.as_deref());
         // Not a file, and only for video.
         let extra = PathBuf::from(flashvsr::NAME);
         let installed = flashvsr::usual_folder().is_some_and(|f| flashvsr::is_installed(&f));
-        if !self.picture && installed && !models.contains(&extra) {
+        if installed && !models.contains(&extra) {
             models.push(extra);
         }
         for m in models {
@@ -591,20 +601,7 @@ impl App {
             {
                 self.sc.s.model = Some(p);
             }
-            let (a, b) = self.usual_models_known();
-            if !(a && b) && ui
-                    .button("Download models")
-                    .on_hover_text(
-                        "The AI upscalers and the five-frame denoiser (about 25 MB), checked against known checksums",
-                    )
-                    .clicked()
-            {
-                self.spawn(
-                    &ctx,
-                    vec!["models".into(), "get".into(), "all".into()],
-                    Job::Models,
-                );
-            }
+            self.download_button(ui);
         });
         if let Some(m) = &chosen {
             heading(ui, &format!("Options for {}", steps::model_name(m).0));
@@ -643,35 +640,53 @@ impl App {
                 );
             }
         }
-        if !self.picture && !installed {
+        if !installed {
             note(
                 ui,
                 "FlashVSR, which invents sharp detail, is an optional extra. The README says how to add it.",
             );
         }
         heading(ui, "Enlarge");
+        let size = self.sc.still.as_ref().map(|t| {
+            let [l, r, t_, b] = self.sc.s.crop.unwrap_or_default();
+            (
+                (t.size()[0] as u32).saturating_sub(l + r),
+                (t.size()[1] as u32).saturating_sub(t_ + b),
+            )
+        });
+        self.enlarge(ui, size, "about ");
+    }
+
+    fn enlarge(&mut self, ui: &mut Ui, size: Option<(u32, u32)>, about: &str) {
         choices(
             ui,
             &mut self.sc.s.scale,
             &[(1, "1 ×"), (2, "2 ×"), (3, "3 ×"), (4, "4 ×")],
         );
-        let size = match (&self.sc.photo, &self.sc.still) {
-            (Some(p), _) => Some(p.pixels.dimensions()),
-            (_, Some(t)) => {
-                let [l, r, t_, b] = self.sc.s.crop.unwrap_or_default();
-                Some((
-                    (t.size()[0] as u32).saturating_sub(l + r),
-                    (t.size()[1] as u32).saturating_sub(t_ + b),
-                ))
-            }
-            _ => None,
-        };
         if let Some((w, h)) = size {
             let n = self.sc.s.scale as u32;
-            let about = if self.picture { "" } else { "about " };
             note(
                 ui,
                 format!("{w} × {h} becomes {about}{} × {}", w * n, h * n),
+            );
+        }
+    }
+
+    /// Offers the usual models while they are missing.
+    fn download_button(&mut self, ui: &mut Ui) {
+        let (a, b) = self.usual_models_known();
+        if !(a && b)
+            && ui
+                .button("Download models")
+                .on_hover_text(
+                    "The AI upscalers and the five-frame denoiser (about 25 MB), checked against known checksums",
+                )
+                .clicked()
+        {
+            self.spawn(
+                &ui.ctx().clone(),
+                vec!["models".into(), "get".into(), "all".into()],
+                Job::Models,
             );
         }
     }
@@ -830,39 +845,237 @@ impl App {
         ui.checkbox(&mut self.sc.restart, "Start over, ignoring unfinished work");
     }
 
-    fn picture_save(&mut self, ui: &mut Ui) {
-        ui.label("Format");
-        let mut renamed = choices(ui, &mut self.sc.png, &[(false, "JPEG XL"), (true, "PNG")]);
-        if self.sc.png {
-            note(ui, "16-bit, nothing lost. Big files that open everywhere.");
+    /// Everything there is to set for a photo.
+    fn picture_panel(&mut self, ui: &mut Ui) {
+        ui.label(strong("AI model"));
+        let chosen = self.sc.s.model.clone();
+        let mut models = steps::upscalers(&self.library, self.fp16, chosen.as_deref());
+        // Not a file, and offered before it is installed.
+        let extra = PathBuf::from(seedvr2::NAME);
+        if !models.contains(&extra) {
+            models.push(extra);
+        }
+        model_list(ui, "photo_model", &mut self.sc.s.model, "No AI", &models);
+        match &self.sc.s.model {
+            Some(m) => note(ui, steps::model_name(m).1),
+            None => note(ui, "A plain enlargement, very fast"),
+        }
+        if self.sc.s.uses_seedvr2() {
+            self.about_seedvr2(ui);
         } else {
+            self.download_button(ui);
+        }
+
+        heading(ui, "Size");
+        let size = self.sc.photo.as_ref().map(|p| p.pixels.dimensions());
+        self.enlarge(ui, size, "");
+
+        ui.add_space(6.0);
+        let s = &mut self.sc.s;
+        if s.model.is_some() {
             slide(
                 ui,
-                "Distance from perfect",
-                &mut self.sc.s.jxl_distance,
-                0.1..=3.0,
-                |v| format!("{v:.1}"),
-                "16-bit. 1.0 looks the same as the original; lower is better and bigger.",
+                "AI strength",
+                &mut s.ai_strength,
+                0..=100,
+                |v| format!("{v}%"),
+                "",
+            )
+            .on_hover_text("Lower stays closer to the original");
+            slide(
+                ui,
+                "Sharpness",
+                &mut s.ai_sharpen,
+                0..=100,
+                |v| {
+                    if v == 0 {
+                        "Off".into()
+                    } else {
+                        format!("{v}%")
+                    }
+                },
+                "",
             );
         }
-        heading(ui, "Folder");
-        match self.sc.folder.clone() {
-            Some(d) => {
-                ui.add(egui::Label::new(d.display().to_string()).truncate());
-                if ui.button("Save next to the originals").clicked() {
+        let before = s.brighten;
+        slide(
+            ui,
+            "Brightness",
+            &mut s.brighten,
+            0..=100,
+            |v| {
+                if v == 0 {
+                    "Off".into()
+                } else {
+                    format!("+{v}")
+                }
+            },
+            "",
+        )
+        .on_hover_text("Lifts the dark parts. The photo shows it as you move this.");
+        if s.brighten != before {
+            // The result was made without it: back to the photo.
+            self.sc.compare = None;
+            self.sc.result_rx = None;
+        }
+
+        heading(ui, "Save");
+        self.picture_save(ui);
+
+        ui.add_space(4.0);
+        egui::CollapsingHeader::new("More options").show_unindented(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
+            if ui.button("Use another model file…").clicked()
+                && let Some(p) = pick_file("Choose an ONNX model", &["onnx"])
+            {
+                self.sc.s.model = Some(p);
+            }
+            model_pick(
+                ui,
+                "Model for poor JPEGs",
+                &mut self.sc.s.model_compressed,
+                &self.library,
+            );
+            note(
+                ui,
+                "Used instead of the model above for JPEGs of quality below about 85.",
+            );
+            if self.seedvr2 {
+                ui.menu_button("Remove SeedVR2…", |ui| {
+                    if ui.button("Delete it and free its space").clicked() {
+                        ui.close();
+                        self.remove_seedvr2(&ui.ctx().clone());
+                    }
+                });
+            }
+            if let Some(f) = &self.sc.photo {
+                note(ui, format!("This photo: {}", f.about));
+            }
+            if !self.sc.png {
+                slide(
+                    ui,
+                    "JPEG XL distance",
+                    &mut self.sc.s.jxl_distance,
+                    0.1..=3.0,
+                    |v| format!("{v:.1}"),
+                    "1.0 looks the same as a perfect copy; lower is better and bigger.",
+                );
+            }
+        });
+    }
+
+    fn remove_seedvr2(&mut self, ctx: &egui::Context) {
+        if self.sc.s.uses_seedvr2() {
+            self.sc.s.model = self.usual_models().0;
+        }
+        let args = ["models", "remove", seedvr2::NAME];
+        self.spawn(ctx, args.map(String::from).to_vec(), Job::Models);
+    }
+
+    /// How well SeedVR2 suits this computer, and a button to install it.
+    fn about_seedvr2(&mut self, ui: &mut Ui) {
+        let p = palette(ui.ctx());
+        let pixels = self.sc.photo.as_ref().map(|f| {
+            let n = self.sc.s.scale as u64;
+            f.pixels.width() as u64 * f.pixels.height() as u64 * n * n
+        });
+        let time = |size| options::roughly(self.computer.seconds(size));
+        let time = match pixels {
+            Some(n) => format!("{} for this photo", time(n)),
+            None => format!("{} for a photo of 2 megapixels", time(2_000_000)),
+        };
+        let suits = self.computer.suits();
+        let (text, ink) = match (&suits, &self.computer.card) {
+            (seedvr2::Suits::Well, Some((card, _))) => {
+                (format!("Suits this PC ({card}): {time}"), p.accent_text)
+            }
+            (seedvr2::Suits::Slowly | seedvr2::Suits::Well, _) => (
+                format!("Slow on this PC, which has no large NVIDIA card: {time}"),
+                p.text,
+            ),
+            (seedvr2::Suits::No, _) => (
+                "Not for this computer: it needs an NVIDIA card with 8 GB, or 16 GB of memory"
+                    .into(),
+                p.bad,
+            ),
+        };
+        ui.label(RichText::new(text).small().color(ink));
+        if self.seedvr2 {
+            return;
+        }
+        let size = self.computer.download();
+        if primary(
+            ui,
+            suits != seedvr2::Suits::No,
+            &format!("Install ({size} download)"),
+        )
+        .on_hover_text(
+            "Fetches SeedVR2, its weights and its own Python, for your user only. It can be \
+             removed under More options.",
+        )
+        .clicked()
+        {
+            self.spawn(
+                &ui.ctx().clone(),
+                ["models", "get", seedvr2::NAME, "--progress"]
+                    .map(String::from)
+                    .to_vec(),
+                Job::Models,
+            );
+        }
+    }
+
+    fn picture_save(&mut self, ui: &mut Ui) {
+        let mut renamed = choices(ui, &mut self.sc.png, &[(false, "JPEG XL"), (true, "PNG")]);
+        note(
+            ui,
+            if self.sc.png {
+                "Big files that open everywhere."
+            } else {
+                "Small files. Some programs cannot open them yet."
+            },
+        );
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Folder…").clicked()
+                    && let Some(d) = pick_folder("Save the results in")
+                {
+                    self.sc.folder = Some(d);
+                    renamed = true;
+                }
+                if self.sc.folder.is_some()
+                    && ui
+                        .button("Reset")
+                        .on_hover_text("Save next to the original")
+                        .clicked()
+                {
                     self.sc.folder = None;
                     renamed = true;
                 }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let place = match &self.sc.folder {
+                        Some(d) => d.display().to_string(),
+                        None => "Next to the original".into(),
+                    };
+                    ui.add(egui::Label::new(&place).truncate())
+                        .on_hover_text(&place);
+                });
+            });
+        });
+        let many = self.sc.pictures.len() > 1;
+        let there = (self.sc.pictures.iter()).any(|p| p.planned.exists());
+        if there {
+            ui.label("If it was enhanced before");
+            let all = [
+                (Again::KeepBoth, "Keep both"),
+                (Again::Replace, "Replace"),
+                (Again::Skip, "Skip"),
+            ];
+            if !many && self.sc.again == Again::Skip {
+                self.sc.again = Again::KeepBoth;
             }
-            None => note(ui, "Next to each original, as name-enhanced."),
+            choices(ui, &mut self.sc.again, &all[..if many { 3 } else { 2 }]);
         }
-        if ui.button("Choose a folder…").clicked()
-            && let Some(d) = pick_folder("Save the results in")
-        {
-            self.sc.folder = Some(d);
-            renamed = true;
-        }
-        ui.checkbox(&mut self.sc.s.overwrite, "Replace earlier results");
         if renamed {
             self.name_results();
         }
@@ -973,26 +1186,53 @@ impl App {
     fn picture_middle(&mut self, ui: &mut Ui, todo: &mut Todo) {
         let idle = self.run.is_none();
         let many = self.sc.pictures.len() > 1;
+        let mut again = false;
         ui.horizontal(|ui| {
             ui.set_min_height(38.0);
             let sc = &mut self.sc;
             let p = palette(ui.ctx());
             let text = if sc.compare.is_some() {
                 "Drag the line to compare"
-            } else if sc.photo.is_some() {
-                "Click the part you want to try"
+            } else if sc.part().is_some() {
+                "Click a part to try it first"
             } else {
                 ""
             };
             ui.label(RichText::new(text).color(p.muted));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 view::zoom_buttons(ui, &mut sc.view);
-                if sc.compare.is_some() && ghost(ui, true, "Whole picture").clicked() {
-                    sc.compare = None;
-                    sc.view = view::View::default();
+                let done = (sc.pictures.get(sc.current))
+                    .filter(|p| p.state == PictureState::Done)
+                    .map(|p| p.output.clone());
+                if sc.compare.is_some() {
+                    if ghost(ui, true, "Back to the original").clicked() {
+                        sc.compare = None;
+                        sc.view = view::View::default();
+                    }
+                } else if done.is_some() && ghost(ui, true, "Show result").clicked() {
+                    again = true;
+                }
+                if let Some(d) = done {
+                    if ghost(ui, true, "Open")
+                        .on_hover_text(d.display().to_string())
+                        .clicked()
+                    {
+                        open_file(&d);
+                    }
+                    if ghost(ui, idle, "Enhance the result")
+                        .on_hover_text(
+                            "Opens the saved result as a new photo, to enhance it further",
+                        )
+                        .clicked()
+                    {
+                        todo.add_pictures = vec![d];
+                    }
                 }
             });
         });
+        if again {
+            self.show_result(&ui.ctx().clone());
+        }
         let strip = if many { 88.0 } else { 0.0 };
         let size = vec2(
             ui.available_width(),
@@ -1015,7 +1255,7 @@ impl App {
         } else {
             let busy = sc.photo_rx.is_some();
             let text = if sc.pictures.is_empty() {
-                "Add pictures, or drop them here"
+                "Add photos, or drop them here"
             } else {
                 "This picture cannot be shown"
             };
@@ -1095,6 +1335,13 @@ impl App {
         match &self.sc.phase {
             Phase::Running => match self.job {
                 Job::Options if t > 0 => format!("Trying option {} of {t}", (d + 1).min(t)),
+                Job::Models if t > 0 => {
+                    format!(
+                        "Downloading, {:.0}%{}",
+                        d as f32 * 100.0 / t as f32,
+                        self.left(d, t)
+                    )
+                }
                 Job::Models => "Fetching or checking models…".into(),
                 Job::Part => "Trying this part…".into(),
                 _ if self.picture && t > 1 => {
@@ -1110,7 +1357,13 @@ impl App {
             },
             Phase::Failed(m) => m.clone(),
             Phase::Stopped => "Stopped. What is finished is kept.".into(),
-            Phase::Done if self.job == Job::Whole => "Finished and saved".into(),
+            Phase::Done if self.job == Job::Whole => match self.sc.pictures.get(self.sc.current) {
+                Some(p) if self.sc.progress.1 == 1 && p.state == PictureState::Done => {
+                    let name = p.output.file_name().unwrap_or_default();
+                    format!("Saved as {}", name.to_string_lossy())
+                }
+                _ => "Finished and saved".into(),
+            },
             Phase::Done if self.job == Job::Preview && self.sc.estimate.is_some() => {
                 self.sc.estimate.clone().unwrap_or_default()
             }
@@ -1152,20 +1405,23 @@ impl App {
                     }
                 } else if self.picture {
                     let n = self.sc.pictures.len();
-                    let ready = n > 0;
+                    let ready = n > 0 && (self.seedvr2 || !self.sc.s.uses_seedvr2());
                     if n > 1 {
                         if primary(ui, ready, &format!("Enhance all {n}")).clicked() {
-                            self.start_pictures(&ctx, (0..n).collect());
+                            self.start_all(&ctx);
                         }
                         if ghost(ui, ready, "Only this one").clicked() {
-                            self.start_pictures(&ctx, vec![self.sc.current]);
+                            self.start_one(&ctx, self.sc.current);
                         }
                     } else if primary(ui, ready, "Enhance").clicked() {
-                        self.start_pictures(&ctx, vec![0]);
+                        self.start_one(&ctx, 0);
                     }
-                    if ghost(ui, self.sc.photo.is_some(), "Try this part")
-                        .on_hover_text("Enhances only the framed part, to see what the settings do")
-                        .clicked()
+                    if self.sc.part().is_some()
+                        && ghost(ui, ready, "Try this part")
+                            .on_hover_text(
+                                "Enhances only the framed part, to see what the settings do",
+                            )
+                            .clicked()
                     {
                         self.start_part(&ctx);
                     }
@@ -1421,4 +1677,48 @@ fn offer_list(
         ui.image((tex.id(), vec2(width, width * ratio)));
     }
     chosen
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How far right anything reaches in a panel of 300 points.
+    fn reach(draw: impl Fn(&mut Ui)) -> f32 {
+        let ctx = egui::Context::default();
+        theme::setup(&ctx);
+        let mut right = 0.0;
+        // The second frame is laid out with what the first one learnt.
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let left = ui.max_rect().left();
+                ui.scope(|ui| {
+                    ui.set_max_width(300.0);
+                    draw(ui);
+                    right = ui.min_rect().right() - left;
+                });
+            });
+            out.textures_delta.clear();
+        }
+        right
+    }
+
+    #[test]
+    fn long_names_stay_inside_the_panel() {
+        let long = PathBuf::from(format!("/models/{}.onnx", "a_very_long_name_".repeat(12)));
+        let all = [long.clone(), "short.onnx".into()];
+        let right = reach(|ui| model_list(ui, "a", &mut Some(long.clone()), "None", &all));
+        assert!(right <= 301.0, "the list reaches {right}");
+        let right = reach(|ui| model_pick(ui, "Model", &mut Some(long.clone()), &all));
+        assert!(right <= 301.0, "the list and its button reach {right}");
+        let text = "long ".repeat(60);
+        let right = reach(|ui| {
+            row(ui, "Name", |ui| {
+                combo(ui, "c", &mut text.clone(), &[("a", "A")]);
+            });
+        });
+        assert!(right <= 301.0, "the row reaches {right}");
+        let right = reach(|ui| _ = card(ui, None, &text, "what it is", true));
+        assert!(right <= 301.0, "the card reaches {right}");
+    }
 }

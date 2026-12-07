@@ -210,9 +210,9 @@ that also opens videos, DVD images and photos. To uninstall, delete
 
 `cargo build --release --features gui,onnx,server` makes two programs, `chitra-enhance`
 (command line) and `chitra-enhance-gui` (a window; keep them in the same folder).
-It has a screen for video and one for pictures, in a light or a dark look. The steps
-(extract, transform, convert with AI, finish, save) are listed in order, and each
-shows its own options. Stop keeps every finished chunk, and Continue picks up where it left off.
+It has a screen for video and one for photos, in a light or a dark look. For video the
+steps (extract, transform, convert with AI, finish, save) are listed in order, and each
+shows its own options; a photo has one short list of settings. Stop keeps every finished chunk, and Continue picks up where it left off.
 The window finds models in `~/.local/share/chitra-enhance/models`
 (`%LOCALAPPDATA%\chitra-enhance\models` on Windows) and shows the exact command
 line it runs, so anything done in the window can be repeated in a script.
@@ -250,7 +250,7 @@ Traffic is encrypted by Tailscale; the service itself speaks plain HTTP.
 chitra-enhance -i old.jpg -o old-2x.jxl --model realesr-2x.onnx
 ```
 
-The mode is chosen from the input (JPEG, PNG, WebP, BMP, GIF, TIFF). Output is
+The mode is chosen from the input (JPEG, PNG, WebP, BMP, GIF, TIFF, JPEG XL). Output is
 a **16-bit** JPEG XL (`--jxl-distance 1.0` is visually lossless) or 16-bit PNG,
 with the colour profile and EXIF kept. The photo is rotated by its EXIF tag and
 the tag reset, so it is not rotated twice. The source is never overwritten and
@@ -260,7 +260,36 @@ For JPEGs the quality is read from the file's quantisation tables. **Clean**
 files (quality about 85 and up) are only enlarged; **compressed** files (below
 that, or 4:2:0 chroma below 92) use `--model-compressed` if you give one, e.g. a
 JPEG-artifact remover. Big photos are tiled (`--tile-size`, `--vram-budget`).
-Transparency is not kept.
+Transparency is not kept. `--brighten 0..100` lifts the shadows and middle tones, as for
+video. The window starts with `--ai-strength 80 --ai-sharpen 20`, which looked best on
+the photos we compared; the command line starts without either.
+
+### SeedVR2, for the most natural detail
+
+`--model seedvr2` uses [SeedVR2](https://github.com/ByteDance-Seed/SeedVR) (3B) through
+[its stand-alone program](https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler), both
+Apache-2.0. Of the models we compared on two photos of people it drew the most natural
+skin, hair and cloth. It is generative: what it adds is likely, not known, so keep the
+original. Small lettering can change.
+
+It is an optional extra. With [uv](https://docs.astral.sh/uv/) installed, press **Install**
+in the window or run:
+
+```
+chitra-enhance models get seedvr2
+```
+
+That fetches about 5 GB (8 GB with an NVIDIA card), for your user only: the program, its
+weights, checked against known checksums, and a Python of its own.
+`chitra-enhance models remove seedvr2` deletes it all.
+
+| Measured on | 480 x 320 enlarged 2x | 4x |
+|---|---|---|
+| RTX 4070 Ti (12 GB), Windows | | 28 to 40 s |
+| Ryzen 7 4800U, no graphics card used, Linux | 3 min 35 s | 12 min 57 s |
+
+An NVIDIA card needs 8 GB or more (only 12 GB has been tried); otherwise it runs on the
+processor and needs 16 GB of memory. It has not been tried on a Mac.
 
 ## Needs
 

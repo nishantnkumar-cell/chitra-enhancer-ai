@@ -14,7 +14,8 @@ pub enum Step {
     Save,
 }
 
-/// The steps of a video, in the order they happen.
+/// The steps of a video, in the order they happen. A picture has none: it is
+/// one screen.
 pub const VIDEO: &[Step] = &[
     Step::Extract,
     Step::Transform,
@@ -22,9 +23,6 @@ pub const VIDEO: &[Step] = &[
     Step::Finish,
     Step::Save,
 ];
-
-/// The steps of a picture.
-pub const PICTURE: &[Step] = &[Step::Extract, Step::Transform, Step::Convert, Step::Save];
 
 impl Step {
     pub fn name(self) -> &'static str {
@@ -54,6 +52,8 @@ pub fn model_name(p: &Path) -> (String, &'static str) {
         ("Real-ESRGAN".into(), "Smoother, hides more noise")
     } else if low == crate::flashvsr::NAME {
         ("FlashVSR".into(), "Invents detail, very slow")
+    } else if low == crate::seedvr2::NAME {
+        ("SeedVR2".into(), "The most natural detail, slow")
     } else if low.contains("fastdvdnet") {
         ("FastDVDnet".into(), "Removes noise using five frames")
     } else {
@@ -96,7 +96,7 @@ pub fn upscalers(library: &[PathBuf], fp16: bool, chosen: Option<&Path>) -> Vec<
 }
 
 /// What a step is set to, in a few words.
-pub fn summary(step: Step, s: &Settings, picture: bool) -> String {
+pub fn summary(step: Step, s: &Settings) -> String {
     let list = |mut v: Vec<String>, none: &str| {
         if v.is_empty() {
             return none.to_string();
@@ -113,7 +113,6 @@ pub fn summary(step: Step, s: &Settings, picture: bool) -> String {
             .unwrap_or_default()
     };
     match step {
-        Step::Extract if picture => "Colour profile and details kept".into(),
         Step::Extract => {
             let mut v = vec![match s.deinterlace.as_str() {
                 "on" => "Deinterlace".to_string(),
@@ -131,10 +130,6 @@ pub fn summary(step: Step, s: &Settings, picture: bool) -> String {
             }
             list(v, "")
         }
-        Step::Transform if picture => match &s.model_compressed {
-            Some(_) => "JPEG clean-up when needed".into(),
-            None => "Nothing changed".into(),
-        },
         Step::Transform => {
             let mut v = Vec::new();
             if s.five_frame {
@@ -183,7 +178,6 @@ pub fn summary(step: Step, s: &Settings, picture: bool) -> String {
             }
             list(v, "Nothing added")
         }
-        Step::Save if picture => format!("{}, 16-bit", picture_format(&s.output)),
         Step::Save => codec_name(&s.codec).to_string(),
     }
 }
@@ -194,17 +188,6 @@ pub fn codec_name(codec: &str) -> &'static str {
         "av1" => "AV1",
         "prores" => "ProRes",
         _ => "H.265",
-    }
-}
-
-pub fn picture_format(out: &Path) -> &'static str {
-    if out
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("png"))
-    {
-        "PNG"
-    } else {
-        "JPEG XL"
     }
 }
 
@@ -234,7 +217,29 @@ pub fn picture_outputs(inputs: &[PathBuf], folder: Option<&Path>, png: bool) -> 
         .collect()
 }
 
-/// The pictures among `files`; a folder stands for the pictures in it.
+/// `planned`, or the first of `planned-2`, `planned-3`... that is not there yet.
+pub fn free_name(planned: &Path) -> PathBuf {
+    let stem = planned.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = planned.extension().unwrap_or_default().to_string_lossy();
+    (2..)
+        .map(|n| planned.with_file_name(format!("{stem}-{n}.{ext}")))
+        .find(|p| !p.exists())
+        .filter(|_| planned.exists())
+        .unwrap_or_else(|| planned.to_path_buf())
+}
+
+/// Whether the name is one this program gives its results.
+fn is_result(p: &Path) -> bool {
+    let stem = p.file_stem().unwrap_or_default().to_string_lossy();
+    let name = match stem.rsplit_once('-') {
+        Some((name, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => &stem,
+    };
+    name.ends_with("-enhanced")
+}
+
+/// The pictures among `files`; a folder stands for the pictures in it, without
+/// the results that were saved next to them.
 pub fn find_pictures(files: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for f in files {
@@ -243,7 +248,7 @@ pub fn find_pictures(files: &[PathBuf]) -> Vec<PathBuf> {
                 .into_iter()
                 .flatten()
                 .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.is_file() && job::is_photo(p))
+                .filter(|p| p.is_file() && job::is_photo(p) && !is_result(p))
                 .collect();
             inside.sort();
             out.extend(inside);
@@ -274,36 +279,34 @@ mod tests {
             denoise: "off".into(),
             ..Default::default()
         };
-        assert_eq!(summary(Step::Transform, &s, false), "Nothing changed");
-        assert_eq!(summary(Step::Finish, &s, false), "Nothing added");
+        assert_eq!(summary(Step::Transform, &s), "Nothing changed");
+        assert_eq!(summary(Step::Finish, &s), "Nothing added");
         s.denoise = "light".into();
         s.brighten = 20;
         s.dehalo = 40;
         assert_eq!(
-            summary(Step::Transform, &s, false),
+            summary(Step::Transform, &s),
             "Denoise light, brighten 20, outlines 40"
         );
         s.colour_align = Some((2, 5));
         assert_eq!(
-            summary(Step::Transform, &s, false),
+            summary(Step::Transform, &s),
             "Denoise light, brighten 20, 2 more"
         );
         // Grain follows denoising until it is chosen.
-        assert_eq!(summary(Step::Finish, &s, false), "Film grain 3");
+        assert_eq!(summary(Step::Finish, &s), "Film grain 3");
         s.model = Some("m/realesr-general-x4v3_fp16.onnx".into());
         s.scale = 2;
-        assert_eq!(summary(Step::Convert, &s, true), "Real-ESRGAN, 2 ×");
+        assert_eq!(summary(Step::Convert, &s), "Real-ESRGAN, 2 ×");
         s.ai_strength = 80;
         s.ai_sharpen = 20;
         assert_eq!(
-            summary(Step::Convert, &s, true),
+            summary(Step::Convert, &s),
             "Real-ESRGAN, 2 ×, strength 80, sharpen 20"
         );
         s.double_rate = true;
         s.deinterlace = "off".into();
-        assert_eq!(summary(Step::Extract, &s, false), "As it is");
-        s.output = "a.PNG".into();
-        assert_eq!(summary(Step::Save, &s, true), "PNG, 16-bit");
+        assert_eq!(summary(Step::Extract, &s), "As it is");
     }
 
     #[test]
@@ -349,13 +352,31 @@ mod tests {
     }
 
     #[test]
+    fn a_new_result_never_takes_the_name_of_an_old_one() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a-enhanced.jxl");
+        assert_eq!(free_name(&p), p);
+        std::fs::write(&p, b"x").unwrap();
+        assert_eq!(free_name(&p), d.path().join("a-enhanced-2.jxl"));
+        std::fs::write(d.path().join("a-enhanced-2.jxl"), b"x").unwrap();
+        assert_eq!(free_name(&p), d.path().join("a-enhanced-3.jxl"));
+    }
+
+    #[test]
     fn a_folder_stands_for_its_pictures() {
         let d = tempfile::tempdir().unwrap();
-        for n in ["b.jpg", "a.png", "film.mp4", "notes.txt"] {
+        let results = ["b-enhanced.jxl", "b-enhanced-2.png"];
+        for n in ["b.jpg", "a.png", "film.mp4", "notes.txt"]
+            .into_iter()
+            .chain(results)
+        {
             std::fs::write(d.path().join(n), b"x").unwrap();
         }
         let found = find_pictures(&[d.path().to_path_buf(), "c.txt".into()]);
         assert_eq!(found, [d.path().join("a.png"), d.path().join("b.jpg")]);
+        // Chosen by itself, a result is a picture like any other.
+        let one = [d.path().join(results[0])];
+        assert_eq!(find_pictures(&one), one);
     }
 
     #[test]

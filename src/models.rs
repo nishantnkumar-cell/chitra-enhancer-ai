@@ -95,24 +95,40 @@ pub fn is_installed(dir: &Path, m: &Model) -> bool {
     p.metadata().is_ok_and(|md| md.len() == m.bytes) && sha256_file(&p).is_ok_and(|h| h == m.sha256)
 }
 
-/// Downloads `m` into `dir` (resuming nothing: the files are small), checking
-/// its hash before it gets its real name.
+/// Downloads `m` into `dir`.
 pub fn fetch(dir: &Path, m: &Model) -> Result<PathBuf> {
-    std::fs::create_dir_all(dir)?;
     let dest = dir.join(m.file);
-    let part = dir.join(format!("{}.part", m.file));
-    let url = format!("{BASE}/{}", m.file);
+    download(&format!("{BASE}/{}", m.file), &dest, Some(m), |_| ())?;
+    Ok(dest)
+}
+
+/// Downloads `url` to `dest`, which gets its name only once the size and hash are
+/// those of `expect`. `so_far` is told how many bytes have arrived.
+pub fn download(
+    url: &str,
+    dest: &Path,
+    expect: Option<&Model>,
+    mut so_far: impl FnMut(u64),
+) -> Result<()> {
+    if let Some(d) = dest.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let name = dest.file_name().unwrap_or_default().to_string_lossy();
+    let part = dest.with_file_name(format!("{name}.part"));
+    let most = expect.map_or(100_000_000, |m| m.bytes);
+    // A quarter of an hour, and more for big files on a slow line.
+    let wait = std::time::Duration::from_secs(900 + most / 250_000);
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .https_only(true)
-        .timeout_global(Some(std::time::Duration::from_secs(900)))
+        .timeout_global(Some(wait))
         .timeout_connect(Some(std::time::Duration::from_secs(20)))
         .build()
         .into();
     let resp = agent
-        .get(&url)
+        .get(url)
         .call()
         .with_context(|| format!("cannot download {url}"))?;
-    let mut body = resp.into_body().into_reader().take(m.bytes + 1);
+    let mut body = resp.into_body().into_reader().take(most + 1);
     let mut out = std::fs::File::create(&part)?;
     let mut hash = Sha256::new();
     let mut total = 0u64;
@@ -125,18 +141,18 @@ pub fn fetch(dir: &Path, m: &Model) -> Result<PathBuf> {
         hash.update(&buf[..n]);
         out.write_all(&buf[..n])?;
         total += n as u64;
+        so_far(total);
     }
     drop(out);
     let got = hex(&hash.finalize());
-    if total != m.bytes || got != m.sha256 {
+    if total > most || expect.is_some_and(|m| total != m.bytes || got != m.sha256) {
         let _ = std::fs::remove_file(&part);
         bail!(
-            "{} did not match the expected checksum (got {total} bytes, sha256 {got}); deleted",
-            m.file
+            "{name} did not match the expected checksum (got {total} bytes, sha256 {got}); deleted"
         );
     }
-    std::fs::rename(&part, &dest)?;
-    Ok(dest)
+    std::fs::rename(&part, dest)?;
+    Ok(())
 }
 
 /// Picks the models named (a file name or a part of one), or all of them.

@@ -18,7 +18,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use chitra_enhance::analyze::Report;
 use chitra_enhance::job::{self, Facts, Settings};
 use chitra_enhance::steps::{self, Step};
-use chitra_enhance::{inspector, legal, models, options, photo};
+use chitra_enhance::{inspector, legal, models, options, photo, seedvr2};
 use eframe::egui::{self, RichText, TextureHandle};
 use image::RgbImage;
 
@@ -70,15 +70,31 @@ enum PictureState {
 
 struct OnePicture {
     path: PathBuf,
+    /// The usual name of its result.
+    planned: PathBuf,
+    /// The result that was saved last, which can have a number after its name.
     output: PathBuf,
+    /// What it was made with.
+    made: Vec<String>,
     state: PictureState,
+}
+
+/// What to do about a result that is already there.
+#[derive(Clone, Copy, PartialEq)]
+enum Again {
+    KeepBoth,
+    Replace,
+    /// Only when doing many pictures at once.
+    Skip,
 }
 
 /// The chosen picture, decoded.
 struct Photo {
     pixels: RgbImage,
     tex: TextureHandle,
-    /// What kind of file it is, for the first step.
+    /// How much the texture is brightened.
+    lit: u32,
+    /// What kind of file it is.
     about: String,
 }
 
@@ -125,8 +141,11 @@ struct Screen {
     /// Save into this folder; None = next to each original.
     folder: Option<PathBuf>,
     png: bool,
+    again: Again,
     photo: Option<Photo>,
     photo_rx: Option<Answer<(RgbImage, String)>>,
+    /// The saved result of the chosen picture, while it is being read.
+    result_rx: Option<Answer<RgbImage>>,
     /// The middle of the part to try, 0..1.
     part_at: egui::Pos2,
 }
@@ -162,10 +181,20 @@ impl Screen {
             current: 0,
             folder: None,
             png: false,
+            again: Again::KeepBoth,
             photo: None,
             photo_rx: None,
+            result_rx: None,
             part_at: egui::pos2(0.5, 0.5),
         }
+    }
+
+    /// The screen for pictures, which look best with a little less AI.
+    fn for_pictures() -> Screen {
+        let mut sc = Screen::new();
+        sc.s.ai_strength = 80;
+        sc.s.ai_sharpen = 20;
+        sc
     }
 
     /// Forgets everything learnt about the earlier file; the settings stay.
@@ -177,12 +206,17 @@ impl Screen {
         self.step = old.step;
         self.folder = old.folder;
         self.png = old.png;
+        self.again = old.again;
         self.restart = old.restart;
     }
 
     /// The part of the current picture that is tried: left, top, width, height.
+    /// A small picture has none, as the whole of it takes hardly longer.
     fn part(&self) -> Option<[u32; 4]> {
         let (w, h) = self.photo.as_ref()?.pixels.dimensions();
+        if u64::from(w) * u64::from(h) < 4 * u64::from(PART.0 * PART.1) {
+            return None;
+        }
         let corner =
             |at: f32, all: u32, part: u32| ((at * all as f32) as u32).saturating_sub(part / 2);
         let want = [
@@ -213,6 +247,10 @@ struct App {
     library: Vec<PathBuf>,
     /// The FP16 models suit this computer.
     fp16: bool,
+    /// SeedVR2 is installed.
+    seedvr2: bool,
+    computer: seedvr2::Computer,
+    computer_rx: Option<Receiver<seedvr2::Computer>>,
     thumbs: Thumbs,
     /// Stills and tried parts; removed when the window closes.
     tmp: Option<tempfile::TempDir>,
@@ -412,6 +450,25 @@ fn cmd_quoted(p: &Path) -> String {
     format!("\"{}\"", p.to_string_lossy().replace('"', ""))
 }
 
+/// Reads a file in the background.
+fn read_picture<T: Send + 'static>(
+    ctx: &egui::Context,
+    path: &Path,
+    read: impl FnOnce(&[u8]) -> anyhow::Result<T> + Send + 'static,
+) -> Answer<T> {
+    let (tx, rx) = channel();
+    let (path, ctx) = (path.to_path_buf(), ctx.clone());
+    std::thread::spawn(move || {
+        let got = std::fs::read(&path)
+            .map_err(anyhow::Error::from)
+            .and_then(|b| read(&b))
+            .map_err(|e| format!("{e:#}"));
+        let _ = tx.send(got);
+        ctx.request_repaint();
+    });
+    rx
+}
+
 /// What kind of file a picture is.
 fn about_picture(bytes: &[u8]) -> String {
     match inspector::inspect(bytes) {
@@ -427,12 +484,18 @@ fn about_picture(bytes: &[u8]) -> String {
     }
 }
 
+fn has_seedvr2() -> bool {
+    seedvr2::usual_folder().is_some_and(|f| seedvr2::is_installed(&f))
+}
+
 impl App {
     fn new(ctx: &egui::Context) -> App {
+        let (tx, computer_rx) = channel();
+        std::thread::spawn(move || tx.send(seedvr2::Computer::look()));
         let mut app = App {
             picture: false,
             sc: Screen::new(),
-            other: Screen::new(),
+            other: Screen::for_pictures(),
             ort: models::find_runtime()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
@@ -446,6 +509,9 @@ impl App {
                 .map(|d| models::library(&d))
                 .unwrap_or_default(),
             fp16: models::likely_gpu(),
+            seedvr2: has_seedvr2(),
+            computer: seedvr2::Computer::default(),
+            computer_rx: Some(computer_rx),
             thumbs: Thumbs::new(ctx),
             tmp: tempfile::tempdir().ok(),
             tmp_count: 0,
@@ -473,18 +539,6 @@ impl App {
         if self.picture != picture {
             self.picture = picture;
             std::mem::swap(&mut self.sc, &mut self.other);
-            let all = self.steps();
-            if !all.contains(&self.sc.step) {
-                self.sc.step = Step::Convert;
-            }
-        }
-    }
-
-    fn steps(&self) -> &'static [Step] {
-        if self.picture {
-            steps::PICTURE
-        } else {
-            steps::VIDEO
         }
     }
 
@@ -577,7 +631,9 @@ impl App {
             if !self.sc.pictures.iter().any(|q| q.path == p) {
                 self.sc.pictures.push(OnePicture {
                     path: p,
+                    planned: PathBuf::new(),
                     output: PathBuf::new(),
+                    made: vec![],
                     state: PictureState::Waiting,
                 });
             }
@@ -605,14 +661,11 @@ impl App {
         let all: Vec<PathBuf> = sc.pictures.iter().map(|p| p.path.clone()).collect();
         let out = steps::picture_outputs(&all, sc.folder.as_deref(), sc.png);
         for (p, o) in sc.pictures.iter_mut().zip(out) {
-            if p.output != o {
-                p.output = o;
-                p.state = PictureState::Waiting;
-            }
+            p.planned = o;
         }
         if let Some(p) = sc.pictures.get(sc.current) {
             sc.s.input = p.path.clone();
-            sc.s.output = p.output.clone();
+            sc.s.output = p.planned.clone();
         }
     }
 
@@ -621,22 +674,25 @@ impl App {
         let Some(p) = sc.pictures.get(n) else { return };
         sc.current = n;
         sc.s.input = p.path.clone();
-        sc.s.output = p.output.clone();
+        sc.s.output = p.planned.clone();
         sc.compare = None;
         sc.photo = None;
         sc.view = view::View::default();
         sc.part_at = egui::pos2(0.5, 0.5);
-        let (tx, rx) = channel();
-        let (path, ctx) = (p.path.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let read = std::fs::read(&path)
-                .map_err(anyhow::Error::from)
-                .and_then(|b| Ok((photo::view(&b)?, about_picture(&b))))
-                .map_err(|e| format!("{e:#}"));
-            let _ = tx.send(read);
-            ctx.request_repaint();
-        });
-        sc.photo_rx = Some(rx);
+        sc.photo_rx = Some(read_picture(ctx, &p.path, |b| {
+            Ok((photo::view(b)?, about_picture(b)))
+        }));
+        self.show_result(ctx);
+    }
+
+    /// Reads the saved result of the chosen picture, to compare it.
+    fn show_result(&mut self, ctx: &egui::Context) {
+        let sc = &mut self.sc;
+        sc.result_rx = sc
+            .pictures
+            .get(sc.current)
+            .filter(|p| p.state == PictureState::Done)
+            .map(|p| read_picture(ctx, &p.output, photo::view));
     }
 
     /// Starts on the whole video.
@@ -664,22 +720,43 @@ impl App {
         self.spawn(ctx, args, Job::Part);
     }
 
-    /// Enhances these pictures, leaving out the ones that were done before.
-    fn start_pictures(&mut self, ctx: &egui::Context, which: Vec<usize>) {
+    /// What the picture is made with, whatever the result will be called.
+    fn recipe(&self, n: usize) -> Vec<String> {
+        let mut s = self.sc.s.clone();
+        s.input = self.sc.pictures[n].path.clone();
+        s.output = self.sc.pictures[n].planned.clone();
+        s.overwrite = false;
+        s.args()
+    }
+
+    fn start_one(&mut self, ctx: &egui::Context, n: usize) {
+        self.start_pictures(ctx, vec![n], 0);
+    }
+
+    /// Enhances every picture, leaving out those already done with these settings.
+    fn start_all(&mut self, ctx: &egui::Context) {
+        let (skip, all): (Vec<usize>, Vec<usize>) = (0..self.sc.pictures.len()).partition(|&n| {
+            let p = &self.sc.pictures[n];
+            let same = p.state == PictureState::Done
+                && p.output.exists()
+                && p.output.extension() == p.planned.extension()
+                && p.made == self.recipe(n);
+            same || (self.sc.again == Again::Skip && p.planned.exists())
+        });
+        self.start_pictures(ctx, all, skip.len());
+    }
+
+    fn start_pictures(&mut self, ctx: &egui::Context, which: Vec<usize>, skipped: usize) {
+        self.queue = which.into();
         let sc = &mut self.sc;
-        let asked = which.len();
-        self.queue = which
-            .into_iter()
-            .filter(|&n| sc.s.overwrite || !sc.pictures[n].output.exists())
-            .collect();
-        let skipped = asked - self.queue.len();
         for &n in &self.queue {
             sc.pictures[n].state = PictureState::Waiting;
         }
+        sc.phase = Phase::Idle;
         sc.note = match (skipped, self.queue.is_empty()) {
             (0, _) => String::new(),
-            (_, true) => "Already saved. Tick \"Replace earlier results\" to do it again.".into(),
-            (n, false) => format!("{n} saved earlier, left out"),
+            (_, true) => "All of them are done already.".into(),
+            (n, false) => format!("{n} done earlier, left out"),
         };
         if let Some(d) = &sc.folder
             && let Err(e) = std::fs::create_dir_all(d)
@@ -696,8 +773,17 @@ impl App {
         self.doing = self.queue.pop_front();
         if let Some(n) = self.doing {
             let mut s = self.sc.s.clone();
-            s.input = self.sc.pictures[n].path.clone();
-            s.output = self.sc.pictures[n].output.clone();
+            let made = self.recipe(n);
+            let p = &mut self.sc.pictures[n];
+            s.input = p.path.clone();
+            s.overwrite = self.sc.again == Again::Replace;
+            s.output = if s.overwrite {
+                p.planned.clone()
+            } else {
+                steps::free_name(&p.planned)
+            };
+            p.output = s.output.clone();
+            p.made = made;
             let progress = self.sc.progress;
             let started = self.started.filter(|_| progress.0 > 0);
             self.spawn(ctx, s.args(), Job::Whole);
@@ -813,6 +899,9 @@ impl App {
 
     fn take_answers(&mut self, ctx: &egui::Context) {
         self.thumbs.receive(ctx);
+        if let Some(c) = answer(&mut self.computer_rx) {
+            self.computer = c;
+        }
         if let Some(r) = answer(&mut self.sc.titles_rx) {
             self.sc.note.clear();
             match r {
@@ -862,12 +951,31 @@ impl App {
             Some(Ok((pixels, about))) => {
                 sc.photo = Some(Photo {
                     tex: view::texture(ctx, "photo", pixels.clone()),
+                    lit: 0,
                     pixels,
                     about,
                 });
             }
             Some(Err(e)) => sc.note = format!("This picture cannot be shown: {e}"),
             None => {}
+        }
+        if let Some(f) = &mut sc.photo {
+            match answer(&mut sc.result_rx) {
+                Some(Ok(after)) => {
+                    let before = view::texture(ctx, "before", f.pixels.clone());
+                    sc.compare = Some((before, view::texture(ctx, "after", after)));
+                    sc.view = view::View::default();
+                }
+                Some(Err(e)) => sc.note = format!("The result cannot be shown here: {e}"),
+                None => {}
+            }
+            // A big picture is redone when the slider is let go.
+            let (w, h) = f.pixels.dimensions();
+            let quick = w * h < 6_000_000 || !ctx.input(|i| i.pointer.any_down());
+            if f.lit != sc.s.brighten && quick {
+                f.lit = sc.s.brighten;
+                f.tex = view::texture(ctx, "photo", view::brighter(&f.pixels, f.lit));
+            }
         }
         if sc.offers_tex.is_none()
             && let Some(p) = sc.offers.as_ref().and_then(|o| o.together.as_ref())
@@ -891,6 +999,7 @@ impl App {
             || sc.still_rx.is_some()
             || sc.report_rx.is_some()
             || sc.photo_rx.is_some()
+            || sc.result_rx.is_some()
             || self.run.is_some();
         if waiting {
             return;
@@ -909,9 +1018,11 @@ impl App {
                     self.sc.s.preview_secs = 1;
                     self.find_options(ctx);
                 }
-                Ok("start") if self.picture => {
-                    self.start_pictures(ctx, (0..self.sc.pictures.len()).collect());
+                Ok("seedvr2") => self.sc.s.model = Some(seedvr2::NAME.into()),
+                Ok("long") => {
+                    self.sc.s.model = Some(format!("/x/{}.onnx", "a_long_name_".repeat(9)).into());
                 }
+                Ok("start") if self.picture => self.start_all(ctx),
                 _ => {}
             }
         }
@@ -994,6 +1105,7 @@ impl App {
                 self.next_picture(ctx);
                 return;
             }
+            self.show_result(ctx);
             let failed: Vec<&String> = (self.sc.pictures.iter())
                 .filter_map(|p| match &p.state {
                     PictureState::Failed(why) => Some(why),
@@ -1022,7 +1134,10 @@ impl App {
             Job::Part if ok => self.show_part(ctx),
             // Only after fetching or adding models: otherwise a deliberate
             // "no model" choice would be filled in again.
-            Job::Models => self.find_models(),
+            Job::Models => {
+                self.find_models();
+                self.seedvr2 = has_seedvr2();
+            }
             _ => {}
         }
         if let Some(d) = job::models_dir() {
