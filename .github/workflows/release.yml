@@ -75,7 +75,7 @@ jobs:
           cp "target/release/chitra-enhance${EXE}" "target/release/chitra-enhance-gui${EXE}" "$DIR/"
           cp README.md LICENSE docs/MODEL_LICENCES.md docs/APACHE-2.0.txt docs/USER_GUIDE.md docs/RELEASE_NOTES.md SECURITY.md "$DIR/"
           cp notices/THIRD_PARTY_LICENCES.txt "$DIR/"
-          if [ "${{ runner.os }}" = "Windows" ]; then cp scripts/*windows-service.ps1 "$DIR/"; fi
+          if [ "${{ runner.os }}" = "Windows" ]; then cp scripts/*windows-service.ps1 scripts/install-qtgmc.ps1 scripts/install-flashvsr.ps1 "$DIR/"; fi
           printf '%s\n' \
             "Chitra Enhancer AI ${VER}, built from commit ${GITHUB_SHA}." \
             "" \

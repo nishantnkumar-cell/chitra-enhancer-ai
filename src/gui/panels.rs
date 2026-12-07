@@ -1,7 +1,7 @@
 //! What is drawn: the bar at the top, the steps, the middle, the options of the
 //! chosen step and the bar at the bottom.
 
-use chitra_enhance::options;
+use chitra_enhance::{flashvsr, options};
 use eframe::egui::{Align, Frame, Layout, Margin, Panel, ScrollArea, Stroke, ThemePreference, Ui};
 use eframe::egui::{pos2, vec2};
 
@@ -402,6 +402,21 @@ impl App {
             "Tape and DVD store half-pictures. Choose Always if you still see comb-like teeth on moving edges.",
         );
         ui.add_enabled_ui(s.deinterlace != "off", |ui| {
+            row(ui, "Method", |ui| {
+                combo(
+                    ui,
+                    "deinterlacer",
+                    &mut s.deinterlacer,
+                    &[
+                        ("auto", "Best installed"),
+                        ("qtgmc", "QTGMC, steadier"),
+                        ("bwdif", "bwdif, fast"),
+                    ],
+                );
+            });
+            if !chitra_enhance::qtgmc::usual_python().is_some_and(|p| p.exists()) {
+                note(ui, "QTGMC is an optional extra and is not installed. The README says how to add it.");
+            }
             ui.checkbox(&mut s.double_rate, "Keep all the motion");
         });
         note(
@@ -545,7 +560,14 @@ impl App {
         let ctx = ui.ctx().clone();
         note(ui, "AI model");
         let chosen = self.sc.s.model.clone();
-        for m in steps::upscalers(&self.library, self.fp16, chosen.as_deref()) {
+        let mut models = steps::upscalers(&self.library, self.fp16, chosen.as_deref());
+        // Not a file, and only for video.
+        let extra = PathBuf::from(flashvsr::NAME);
+        let installed = flashvsr::usual_folder().is_some_and(|f| flashvsr::is_installed(&f));
+        if !self.picture && installed && !models.contains(&extra) {
+            models.push(extra);
+        }
+        for m in models {
             let (name, what) = steps::model_name(&m);
             let r = card(ui, None, &name, what, chosen.as_ref() == Some(&m));
             if r.on_hover_text(m.display().to_string()).clicked() {
@@ -602,6 +624,29 @@ impl App {
                 0..=100,
                 |v| v.to_string(),
                 "Lower mixes in a plain enlargement, closer to the original.",
+            );
+            if s.uses_flashvsr() {
+                row(ui, "Colours", |ui| {
+                    combo(
+                        ui,
+                        "flashvsr_colours",
+                        &mut s.flashvsr_colours,
+                        &[
+                            ("source", "Of the video"),
+                            ("model", "FlashVSR's own, paler"),
+                        ],
+                    );
+                });
+                note(
+                    ui,
+                    "FlashVSR draws detail that was never filmed. Faces can come out as someone else's. Try a preview first.",
+                );
+            }
+        }
+        if !self.picture && !installed {
+            note(
+                ui,
+                "FlashVSR, which invents sharp detail, is an optional extra. The README says how to add it.",
             );
         }
         heading(ui, "Enlarge");

@@ -6,7 +6,11 @@ use clap::{Parser, ValueEnum};
 
 use chitra_enhance::engine::{Engine, Lanczos};
 use chitra_enhance::ffmpeg::{self, Tools};
-use chitra_enhance::video::{self, Codec, Deinterlace, Denoise, Encoder, Options, Stopped};
+use chitra_enhance::finish::Finish;
+use chitra_enhance::flashvsr::{self, Colours, FlashVsr};
+use chitra_enhance::video::{
+    self, Codec, Deinterlace, Deinterlacer, Denoise, Encoder, Options, Stopped,
+};
 use chitra_enhance::{analyze, disc, options};
 
 /// Accepts an empty path (meaning "not given"), which clap's own parser refuses.
@@ -125,8 +129,17 @@ struct Args {
     grain: Option<u32>,
     /// An ONNX upscaling model (FP16 or FP32, RGB in 0..1, NCHW). Its own scale
     /// is used. Needs ORT_DYLIB_PATH and a build with `--features onnx`.
+    /// Or the word `flashvsr`, for video only: it draws new, sharp detail that was
+    /// not in the original, faces included, and is very slow. It is an optional
+    /// extra to install (see the README).
     #[arg(long)]
     model: Option<PathBuf>,
+    /// FlashVSR only: whose colours the result has.
+    #[arg(long, value_enum, default_value_t = Colours::Source)]
+    flashvsr_colours: Colours,
+    /// The folder FlashVSR is in, if it is not the usual one.
+    #[arg(long, value_name = "FOLDER")]
+    flashvsr_folder: Option<PathBuf>,
     /// A five-frame video denoising ONNX model (FastDVDnet; see
     /// scripts/export_fastdvdnet.py). It looks at neighbouring frames, so it
     /// removes camcorder noise far better than the single-frame `--denoise`
@@ -181,6 +194,13 @@ struct Args {
     denoise: Denoise,
     #[arg(long, value_enum, default_value_t = Deinterlace::Auto)]
     deinterlace: Deinterlace,
+    /// Who deinterlaces. QTGMC is steadier and cleaner on tape but is an optional
+    /// extra to install (see the README).
+    #[arg(long, value_enum, default_value_t = Deinterlacer::Auto)]
+    deinterlacer: Deinterlacer,
+    /// The Python to run QTGMC with, if it is not in the usual place.
+    #[arg(long, value_name = "FILE")]
+    qtgmc_python: Option<PathBuf>,
     /// Keep both fields of interlaced video: smoother motion, twice the frames.
     #[arg(long)]
     double_rate: bool,
@@ -1058,6 +1078,7 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
         tools,
         denoise: a.denoise,
         deinterlace: a.deinterlace,
+        qtgmc: None,
         double_rate: a.double_rate,
         codec: a.codec,
         on_gpu: false,
@@ -1079,6 +1100,7 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
         smooth: a.smooth,
     };
     o.check_picture(&info)?;
+    o.choose_deinterlacer(a.deinterlacer, a.qtgmc_python.clone(), &info)?;
     let mut engine = make_engine(&a, a.model.as_deref(), false)?;
     let (w, h) = o.frame_size(&info);
     let n = engine.scale();
@@ -1131,6 +1153,7 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
         ),
         None => None,
     };
+    eprintln!("Deinterlacing: {}", o.describe_deinterlacer(&info));
     eprintln!("Filters: {}", o.decode_filters(&info));
     if let Some(t) = &temporal {
         eprintln!("Temporal denoiser: {}", t.describe());
@@ -1201,14 +1224,25 @@ fn make_engine(a: &Args, model: Option<&std::path::Path>, photo: bool) -> Result
     let Some(model) = model else {
         return Ok(Box::new(Lanczos::new(a.scale.unwrap_or(2))));
     };
+    let finish = Finish {
+        strength: a.ai_strength,
+        sharpen: a.ai_sharpen,
+    };
+    if model.as_os_str() == flashvsr::NAME {
+        if photo {
+            bail!("FlashVSR is for video only; choose another --model for photos");
+        }
+        return Ok(Box::new(FlashVsr::new(
+            a.flashvsr_folder.clone(),
+            a.scale.unwrap_or(2),
+            a.flashvsr_colours,
+            finish,
+        )?));
+    }
     #[cfg(feature = "onnx")]
     {
         use chitra_enhance::engine::Rescaled;
-        use chitra_enhance::finish::{Finish, Finished};
-        let finish = Finish {
-            strength: a.ai_strength,
-            sharpen: a.ai_sharpen,
-        };
+        use chitra_enhance::finish::Finished;
         let memory = a.vram_budget * 1024;
         let mut e = chitra_enhance::onnx::OnnxEngine::load(model, a.device, memory, a.tile_size)?;
         let target = a.scale.unwrap_or(e.scale());
@@ -1223,7 +1257,7 @@ fn make_engine(a: &Args, model: Option<&std::path::Path>, photo: bool) -> Result
     }
     #[cfg(not(feature = "onnx"))]
     {
-        let _ = (model, photo, a.ai_strength, a.ai_sharpen);
+        let _ = (model, photo, finish);
         bail!(
             "this build has no AI model support: rebuild with `cargo build --release --features onnx`"
         )

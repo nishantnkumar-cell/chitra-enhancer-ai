@@ -11,7 +11,7 @@ chitra-enhance -i tape.avi -o restored.mp4 --model realesr-2x-fp16.onnx
 
 ## What it does to a video
 
-1. **Deinterlaces** tape-style fields (`bwdif`) when the file is interlaced. Captures
+1. **Deinterlaces** tape-style fields (`bwdif`, or QTGMC if you add it, below) when the file is interlaced. Captures
    often say nothing in their header, so the frame flags and then the pictures
    themselves are checked.
 2. **Removes noise** over space and time (`hqdn3d`; `--denoise light|medium|strong|off`), or,
@@ -45,7 +45,7 @@ the edge frame is repeated, which is invisible in practice.
 Everything the program chooses by itself can be set by hand, within sensible
 ranges: noise level (`--temporal-sigma 3..60`, or *Measure now* in the window to see
 the measurement and then adjust it), grain (`--grain 0..30`), deinterlacing
-(`--deinterlace`), tile size (`--tile-size`), video quality (`--crf`), chunk length
+(`--deinterlace`, `--deinterlacer`), tile size (`--tile-size`), video quality (`--crf`), chunk length
 (`--chunk-seconds`), output name, device and GPU memory. `--measure-noise` prints
 what it measured and suggests. Previews can be 1 to 30 seconds (`--preview`).
 
@@ -90,6 +90,54 @@ value only for clearly dark footage that is not already blown out. Off by defaul
 sharpening, on the brightness only and before grain is added (so neither colour
 noise nor grain is sharpened). About 20 suits a soft AI upscale such as
 Real-ESRGAN; much higher also sharpens leftover tape noise. Off by default.
+
+### Better deinterlacing
+
+QTGMC makes steadier pictures from tape than ffmpeg's `bwdif`. On a 30 s PAL clip
+enlarged with Natural and smoothed, shimmer was 11% lower, and the job took 27.0 s
+instead of 24.5 s on a PC with an RTX 4070 Ti. It is an optional extra, because it needs
+Python, VapourSynth and plugins that are under other licences (some GPL 2); it runs as a
+program of its own.
+
+On Windows, with [uv](https://docs.astral.sh/uv/) installed:
+
+```powershell
+.\install-qtgmc.ps1
+```
+
+It goes into `%LOCALAPPDATA%\chitra-enhance\qtgmc`, for your user only; delete that
+folder to remove it. Once there it is used for interlaced video by itself.
+`--deinterlacer bwdif` goes back to the fast one and `--deinterlacer qtgmc` insists on
+QTGMC. On Linux and macOS, or for an installation somewhere else, name a Python that
+has VapourSynth, havsfunc, MVTools, znedi3 and fmtconv with `--qtgmc-python`. Only
+Windows has been tried.
+
+### FlashVSR, for a sharp look that is not faithful
+
+`--model flashvsr` uses [FlashVSR+](https://github.com/OpenImagingLab/FlashVSR_Plus), a
+generative model. It **draws detail that was never filmed**: hair, cloth and faces come
+out sharp, but a small or blurred face can become someone else's. Use Natural when the
+footage should stay true, and try `--preview` before a whole video.
+
+On a PC with an RTX 4070 Ti (12 GB), 16 s of PAL tape enlarged 2x took 200 to 220 s,
+loading included, so an hour of tape takes about 12 hours. It uses nearly all of that
+card's memory; a larger picture or a smaller card may not work.
+
+It is an optional extra of about 12 GB and needs an NVIDIA card. On Windows, with
+[uv](https://docs.astral.sh/uv/) installed:
+
+```powershell
+.\install-flashvsr.ps1
+```
+
+It goes into `%LOCALAPPDATA%\chitra-enhance\flashvsr`, for your user only; delete that
+folder to remove it. The window then offers it in the Convert step for video. The program
+and its weights are Apache-2.0 and come from their authors' pages, with the weights checked
+against known checksums. `--flashvsr-colours model` keeps the model's own colours in place
+of the video's, and `--flashvsr-folder` names an installation somewhere else. It starts
+afresh with each chunk, so fine detail can change slightly every 30 s; a larger
+`--chunk-seconds` makes that rarer, and stopping then loses more work. Only Windows has
+been tried.
 
 ### Smoothing over time
 

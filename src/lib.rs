@@ -5,6 +5,7 @@ pub mod disc;
 pub mod engine;
 pub mod ffmpeg;
 pub mod finish;
+pub mod flashvsr;
 pub mod infer;
 pub mod inspector;
 pub mod job;
@@ -15,6 +16,7 @@ pub mod noise;
 pub mod onnx;
 pub mod options;
 pub mod photo;
+pub mod qtgmc;
 #[cfg(feature = "server")]
 pub mod server;
 pub mod shrink;

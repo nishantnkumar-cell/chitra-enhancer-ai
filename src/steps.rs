@@ -52,6 +52,8 @@ pub fn model_name(p: &Path) -> (String, &'static str) {
         ("Nomos SPAN".into(), "Gentle and fast")
     } else if low.contains("realesr-general") {
         ("Real-ESRGAN".into(), "Smoother, hides more noise")
+    } else if low == crate::flashvsr::NAME {
+        ("FlashVSR".into(), "Invents detail, very slow")
     } else if low.contains("fastdvdnet") {
         ("FastDVDnet".into(), "Removes noise using five frames")
     } else {
@@ -118,6 +120,9 @@ pub fn summary(step: Step, s: &Settings, picture: bool) -> String {
                 "off" => "As it is".to_string(),
                 _ => "Deinterlace if needed".to_string(),
             }];
+            if s.deinterlacer == "qtgmc" && s.deinterlace != "off" {
+                v.push("QTGMC".into());
+            }
             if s.double_rate && s.deinterlace != "off" {
                 v.push("full motion".into());
             }

@@ -113,10 +113,12 @@ chitra-enhance -i wedding.iso -o wedding/ --title all   # every title, into a fo
 | Setting | Command | When to change it |
 |---|---|---|
 | Interlaced tape | `--deinterlace auto/on/off` | Leave on *auto*. Force *on* if you still see comb-like teeth on moving edges. |
+| Deinterlacing method | `--deinterlacer auto/bwdif/qtgmc` | QTGMC is steadier on tape. It is an optional extra; *auto* uses it once installed (see the README). |
 | Keep both half-pictures | `--double-rate` | Smoother movement for handheld footage. Takes about twice as long. |
 | Simple denoise | `--denoise off/light/medium/strong` | Raise it only if the picture is visibly grainy. Too much looks painted. |
 | Five-frame AI denoising | `--temporal-model`, `--temporal-sigma` | For heavy grain. *Measure now* sets the noise level; lower it if detail disappears. |
 | AI upscaler | `--model`, `--scale` | Sharper edges when enlarging. Far slower without a graphics card. |
+| FlashVSR | `--model flashvsr`, `--flashvsr-colours source/model` | Looks the sharpest because it invents detail, faces included. Very slow, needs a large NVIDIA card, video only. An optional extra (see the README). Try a preview first. |
 | AI strength | `--ai-strength 0-100` | Below 100 a plain enlargement is mixed in, for a result closer to the original. |
 | Sharpen during AI | `--ai-sharpen 0-100` | Makes edges steeper without bright outlines. Costs almost no time on a graphics card. |
 | Sharpen | `--sharpen 0-100` | The same idea after the AI step. Use one of the two. |

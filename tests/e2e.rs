@@ -211,6 +211,7 @@ fn a_temporal_stage_keeps_every_frame_of_every_chunk() {
         denoise: video::Denoise::Off,
         deinterlace: video::Deinterlace::Off,
         double_rate: false,
+        qtgmc: None,
         codec: video::Codec::H264,
         on_gpu: false,
         crf: Some(20),
@@ -1051,4 +1052,194 @@ fn a_picture_that_starts_after_the_sound_stays_in_step_across_chunks() {
         let want = source[n.saturating_sub(10)];
         assert!((v - want).abs() <= 1.0, "frame {n}: {v}, not {want}");
     }
+}
+
+/// ffmpeg cannot find the exact place in a DVD's kind of file: it starts with the next
+/// whole picture after it, up to half a second late.
+#[test]
+fn chunks_of_a_dvd_file_join_without_a_frozen_picture() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let i = d.path().join("in.mpg");
+    let st = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg("testsrc2=size=160x120:rate=25:duration=8")
+        .args(["-c:v", "mpeg2video", "-q:v", "2", "-g", "15", "-bf", "2"])
+        .args(["-f", "dvd"])
+        .arg(&i)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let make = |name: &str, secs: &str| {
+        let o = d.path().join(name);
+        let r = bin()
+            .arg("-i")
+            .arg(&i)
+            .arg("-o")
+            .arg(&o)
+            .args(["--denoise", "off", "--scale", "1", "--codec", "h264"])
+            .args(["--encoder", "cpu", "--crf", "5", "--chunk-seconds", secs])
+            .output()
+            .unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        o
+    };
+    let (whole, joined) = (make("whole.mkv", "60"), make("joined.mkv", "1.9"));
+    assert_eq!(frames(&whole).0, frames(&joined).0);
+    let r = Command::new("ffmpeg")
+        .args(["-hide_banner", "-i"])
+        .arg(&whole)
+        .arg("-i")
+        .arg(&joined)
+        .args(["-lavfi", "psnr=stats_file=-", "-f", "null", "-"])
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&r.stdout).into_owned();
+    let psnr = |l: &str| -> Option<f64> {
+        let v = l.split("psnr_avg:").nth(1)?.split_whitespace().next()?;
+        v.parse().ok()
+    };
+    let each: Vec<f64> = log.lines().filter_map(psnr).collect();
+    assert!(each.len() >= 195, "{}", each.len());
+    let wrong = each.iter().filter(|v| **v < 35.0).count();
+    assert_eq!(wrong, 0, "frames out of place: {each:?}");
+}
+
+/// Stands in for the Python that runs QTGMC: passes the frames on as they are.
+#[cfg(unix)]
+#[test]
+fn qtgmc_runs_between_two_ffmpegs_and_its_failure_is_not_hidden() {
+    use std::os::unix::fs::PermissionsExt;
+    if !have_ffmpeg() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let (i, o) = (d.path().join("in.mp4"), d.path().join("out.mkv"));
+    make_clip(&i);
+    let python = |name: &str, body: &str| {
+        let p = d.path().join(name);
+        // Arguments: -I -c <script> check, or -I -c <script> width height ...
+        std::fs::write(
+            &p,
+            format!("#!/bin/sh\nif [ \"$4\" = check ]; then {body}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    };
+    let run = |python: &Path, want: &str| {
+        bin()
+            .arg("-i")
+            .arg(&i)
+            .arg("-o")
+            .arg(&o)
+            .args(["--force", "--restart", "--chunk-seconds", "2"])
+            .args(["--deinterlacer", want, "--qtgmc-python"])
+            .arg(python)
+            .output()
+            .unwrap()
+    };
+    let good = python("good", "echo ok; exit 0; fi; exec cat");
+    let r = run(&good, "qtgmc");
+    let log = String::from_utf8_lossy(&r.stderr).into_owned();
+    assert!(r.status.success() && log.contains("QTGMC"), "{log}");
+    assert_eq!(frames(&o).0, "320,240,75");
+
+    // Not installed properly: an error if asked for, else bwdif.
+    let bad = python("bad", "echo no mvtools >&2; exit 1; fi; exit 1");
+    let r = run(&bad, "qtgmc");
+    assert!(!r.status.success());
+    assert!(String::from_utf8_lossy(&r.stderr).contains("no mvtools"));
+    let r = run(&bad, "auto");
+    let log = String::from_utf8_lossy(&r.stderr).into_owned();
+    assert!(r.status.success() && log.contains("bwdif instead"), "{log}");
+
+    // Breaks off half-way: the job fails rather than leaving a short video.
+    let dies = python("dies", "echo ok; exit 0; fi; head -c 300000; exit 3");
+    let r = run(&dies, "qtgmc");
+    assert!(!r.status.success());
+    assert!(String::from_utf8_lossy(&r.stderr).contains("QTGMC failed"));
+}
+
+/// A stand-in for FlashVSR that returns each clip only once it has all of it, with
+/// every pixel doubled, as the real one returns frames long after they went in.
+#[cfg(unix)]
+#[test]
+fn flashvsr_serves_every_chunk_from_one_process_and_its_failure_is_not_hidden() {
+    use std::os::unix::fs::PermissionsExt;
+    if !have_ffmpeg() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let (i, o) = (d.path().join("in.mp4"), d.path().join("out.mkv"));
+    make_clip(&i);
+    let install = |name: &str, per_clip: &str| {
+        let f = d.path().join(name);
+        for part in ["venv/bin", "src/ckpts/turbo"] {
+            std::fs::create_dir_all(f.join(part)).unwrap();
+        }
+        std::fs::write(f.join("src/ckpts/turbo/dit.safetensors"), "").unwrap();
+        // Arguments: -I -X utf8 -c <script> folder width height scale colours.
+        let body = format!(
+            "#!/usr/bin/env python3
+import sys
+folder, w, h, s = sys.argv[6], *map(int, sys.argv[7:10])
+open(folder + '/starts', 'a').write(sys.argv[10] + '\\n')
+i, o = sys.stdin.buffer, sys.stdout.buffer
+o.write(b'ready\\n'); o.flush()
+while i.read(1) == b'\\1':
+    clip = [i.read(w * h * 3)]
+    while i.read(1) == b'\\1':
+        clip.append(i.read(w * h * 3))
+    {per_clip}
+    for f in clip:
+        for y in range(h):
+            row = f[y * w * 3:(y + 1) * w * 3]
+            o.write(b''.join(row[x:x + 3] * s for x in range(0, w * 3, 3)) * s)
+    o.flush()
+"
+        );
+        let p = f.join("venv/bin/python");
+        std::fs::write(&p, body).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        f
+    };
+    let run = |folder: &Path, more: &[&str]| {
+        let r = bin()
+            .arg("-i")
+            .arg(&i)
+            .arg("-o")
+            .arg(&o)
+            .args(["--force", "--restart", "--chunk-seconds", "2"])
+            .args(["--model", "flashvsr", "--flashvsr-folder"])
+            .arg(folder)
+            .args(more)
+            .output()
+            .unwrap();
+        (
+            r.status.success(),
+            String::from_utf8_lossy(&r.stderr).into_owned(),
+        )
+    };
+    let good = install("good", "pass");
+    let (ok, log) = run(&good, &["--smooth", "50", "--ai-strength", "50"]);
+    assert!(ok && log.contains("FlashVSR 2x"), "{log}");
+    assert_eq!(frames(&o).0, "320,240,75");
+    let starts = || std::fs::read_to_string(good.join("starts")).unwrap();
+    assert_eq!(starts(), "source\n", "one process for all three chunks");
+    let (ok, log) = run(&good, &["--flashvsr-colours", "model", "--scale", "1"]);
+    assert!(ok, "{log}");
+    assert_eq!(frames(&o).0, "160,120,75");
+    assert_eq!(starts(), "source\nmodel\n");
+
+    // Breaks off: the job fails rather than leaving a short video.
+    let (ok, log) = run(&install("dies", "sys.exit('no memory')"), &[]);
+    assert!(
+        !ok && log.contains("no memory") && log.contains("FlashVSR failed"),
+        "{log}"
+    );
+    let (ok, log) = run(&d.path().join("nowhere"), &[]);
+    assert!(!ok && log.contains("optional extra"), "{log}");
 }

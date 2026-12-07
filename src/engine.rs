@@ -2,12 +2,17 @@
 //! and comes out `scale` times bigger. The plain engine is a Lanczos resize
 //! (no AI); the ONNX engine (feature `onnx`) runs a model on the GPU.
 
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, SyncSender};
+use std::time::{Duration, Instant};
+
 use anyhow::{Context, Result};
 use fast_image_resize::images::{Image, ImageRef};
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
 
 use crate::infer::{plane_from_rgb8, rgb8_from_plane};
 use crate::tiler::Plane;
+use crate::video::STOP;
 
 /// Resizes a float picture with Lanczos3 (no 8-bit rounding in between).
 pub fn resize_plane(resizer: &mut Resizer, src: &Plane, nw: usize, nh: usize) -> Result<Plane> {
@@ -44,6 +49,29 @@ pub trait Engine: Send {
     fn process(&mut self, rgb: &[u8], w: usize, h: usize) -> Result<Vec<u8>>;
     /// A line for the log.
     fn describe(&self) -> String;
+    /// The frames of a clip until `from` ends, each passed on as it was and
+    /// enlarged; returns the time at work. An engine that looks at several frames
+    /// together overrides this.
+    fn clip(
+        &mut self,
+        (w, h): (usize, usize),
+        from: Receiver<Vec<u8>>,
+        to: SyncSender<(Vec<u8>, Vec<u8>)>,
+    ) -> Result<Duration> {
+        let mut busy = Duration::ZERO;
+        for frame in from {
+            if STOP.load(Ordering::Relaxed) {
+                break;
+            }
+            let started = Instant::now();
+            let better = self.process(&frame, w, h)?;
+            busy += started.elapsed();
+            if to.send((frame, better)).is_err() {
+                break;
+            }
+        }
+        Ok(busy)
+    }
     /// A whole picture in 0..=1 floats, `scale` times larger. Engines that can
     /// keep more than 8 bits override this; the default goes through 8 bits.
     fn process_plane(&mut self, src: &Plane) -> Result<Plane> {

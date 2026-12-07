@@ -21,6 +21,8 @@ pub struct Settings {
     pub denoise: String,
     /// "auto", "on", "off"
     pub deinterlace: String,
+    /// "auto", "bwdif" or "qtgmc".
+    pub deinterlacer: String,
     pub codec: String,
     /// "auto", "gpu", "cpu"
     pub encoder: String,
@@ -61,6 +63,8 @@ pub struct Settings {
     pub ai_strength: u32,
     /// 0..=100: sharpening as part of the AI step.
     pub ai_sharpen: u32,
+    /// FlashVSR only: "source" or "model".
+    pub flashvsr_colours: String,
 }
 
 impl Default for Settings {
@@ -76,6 +80,7 @@ impl Default for Settings {
             sigma: None,
             denoise: "medium".into(),
             deinterlace: "auto".into(),
+            deinterlacer: "auto".into(),
             codec: "h265".into(),
             encoder: "auto".into(),
             grain: None,
@@ -99,6 +104,7 @@ impl Default for Settings {
             smooth: 0,
             ai_strength: 100,
             ai_sharpen: 0,
+            flashvsr_colours: "source".into(),
         }
     }
 }
@@ -366,6 +372,12 @@ impl Settings {
         ]
     }
 
+    pub fn uses_flashvsr(&self) -> bool {
+        self.model
+            .as_ref()
+            .is_some_and(|m| m.as_os_str() == crate::flashvsr::NAME)
+    }
+
     /// Arguments for `chitra-enhance` (without the program name).
     pub fn args(&self) -> Vec<String> {
         let s = |p: &Path| p.to_string_lossy().into_owned();
@@ -385,6 +397,9 @@ impl Settings {
             }
             if self.ai_sharpen > 0 {
                 a.extend(["--ai-sharpen".into(), self.ai_sharpen.to_string()]);
+            }
+            if self.uses_flashvsr() && self.flashvsr_colours != "source" {
+                a.extend(["--flashvsr-colours".into(), self.flashvsr_colours.clone()]);
             }
         }
         a.extend(["--device".into(), self.device.clone()]);
@@ -423,6 +438,9 @@ impl Settings {
                 }
             }
             a.extend(["--deinterlace".into(), self.deinterlace.clone()]);
+            if self.deinterlacer != "auto" {
+                a.extend(["--deinterlacer".into(), self.deinterlacer.clone()]);
+            }
             a.extend(["--codec".into(), self.codec.clone()]);
             a.extend(["--encoder".into(), self.encoder.clone()]);
             if let Some(c) = self.crf {
@@ -617,6 +635,22 @@ mod tests {
         }
         (s.ai_strength, s.ai_sharpen) = (100, 0);
         assert!(!s.args().join(" ").contains("--ai-"));
+    }
+
+    #[test]
+    fn the_colours_are_sent_only_with_flashvsr() {
+        let mut s = video();
+        s.flashvsr_colours = "model".into();
+        s.model = Some("m.onnx".into());
+        assert!(!s.args().join(" ").contains("flashvsr"));
+        s.model = Some(crate::flashvsr::NAME.into());
+        let a = s.args().join(" ");
+        assert!(
+            a.contains("--model flashvsr --flashvsr-colours model"),
+            "{a}"
+        );
+        s.flashvsr_colours = "source".into();
+        assert!(!s.args().join(" ").contains("--flashvsr-colours"));
     }
 
     #[test]
@@ -922,6 +956,9 @@ mod tests {
         let a = s.args();
         assert_eq!(at(&a, "--model").as_deref(), Some("/m/up.onnx"));
         assert_eq!(at(&a, "--deinterlace").as_deref(), Some("on"));
+        assert!(!a.contains(&"--deinterlacer".to_string()));
+        s.deinterlacer = "bwdif".into();
+        assert_eq!(at(&s.args(), "--deinterlacer").as_deref(), Some("bwdif"));
         assert_eq!(at(&a, "--denoise").as_deref(), Some("light"));
         assert_eq!(at(&a, "--grain").as_deref(), Some("0"));
         assert_eq!(at(&a, "--crf").as_deref(), Some("18"));
