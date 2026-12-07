@@ -485,16 +485,29 @@ impl Options {
             c
         };
         let pairs = if num == info.fps_num { 1 } else { 2 };
+        // The sound is copied from the start of the file, so the pictures must start
+        // there too: until the first one is due, it is repeated.
+        let missing = if start == 0.0 && !matches!(span, Span::Seconds(_)) {
+            (info.lead * info.fps()).round() as u64 * pairs
+        } else {
+            0
+        };
+        // Time stamps start at 0 again first: whether ffmpeg fills such a gap
+        // itself differs between files and versions.
+        let wait = if missing > 0 {
+            format!(",setpts=PTS-STARTPTS,tpad=start={missing}:start_mode=clone")
+        } else {
+            String::new()
+        };
         // With QTGMC ffmpeg first only unpacks: bare frames with their top field
         // first, in the colour matrix assumed for video that does not name one.
-        let (filters, rate, pix_fmt, each) = match self.qtgmc {
-            None => (self.decode_filters(info), (num, den), "rgb24", 1),
+        let (filters, rate, pix_fmt) = match self.qtgmc {
+            None => (self.decode_filters(info) + &wait, (num, den), "rgb24"),
             Some(_) => (
                 "fieldorder=tff,scale=interl=1:out_color_matrix=bt601:out_range=tv,format=yuv420p"
                     .into(),
                 (info.fps_num, info.fps_den),
                 "yuv420p",
-                pairs,
             ),
         };
         let mut dec = ffmpeg();
@@ -511,7 +524,11 @@ impl Options {
             // its sound.
             .args(["-fps_mode", "cfr", "-r", &format!("{}/{}", rate.0, rate.1)]);
         if let Span::Frames(n) = span {
-            dec.args(["-frames:v", &(n / each).to_string()]);
+            let n = match self.qtgmc {
+                None => n,
+                Some(_) => (n.saturating_sub(missing) / pairs).max(1),
+            };
+            dec.args(["-frames:v", &n.to_string()]);
         }
         let dec = dec
             .args(["-f", "rawvideo", "-pix_fmt", pix_fmt, "-"])
@@ -545,7 +562,7 @@ impl Options {
         tidy.args(["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s"])
             .arg(format!("{}x{}", size.0, size.1))
             .args(["-r", &format!("{num}/{den}"), "-i", "-"])
-            .args(["-vf", &self.repair_filters(info)])
+            .args(["-vf", &(self.repair_filters(info) + &wait)])
             .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
         next(tidy, "cannot start the ffmpeg filters")?;
         Ok(all)
@@ -1427,6 +1444,7 @@ mod tests {
             interlaced: true,
             sar: (8, 9),
             has_audio: true,
+            lead: 0.0,
             frames: None,
         }
     }

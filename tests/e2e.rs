@@ -994,3 +994,118 @@ fn shrinking_inside_the_model_matches_shrinking_afterwards() {
         assert!(psnr > 45.0, "{w}x{h} {finish:?}: only {psnr:.1} dB alike");
     }
 }
+
+/// The mean brightness of every frame.
+fn brightness(p: &Path) -> Vec<f64> {
+    let o = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(p)
+        .args(["-vf", "scale=1:1:flags=area,format=gray"])
+        .args(["-fps_mode", "passthrough"])
+        .args(["-f", "rawvideo", "-"])
+        .output()
+        .unwrap();
+    o.stdout.iter().map(|&v| f64::from(v)).collect()
+}
+
+#[test]
+fn a_picture_that_starts_after_the_sound_stays_in_step_across_chunks() {
+    if !have_ffmpeg() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let (i, o) = (d.path().join("late.mkv"), d.path().join("out.mkv"));
+    // Every frame a little brighter than the one before; the sound is 0.4 s ahead.
+    let st = Command::new("ffmpeg")
+        .args(["-v", "error", "-f", "lavfi", "-i", "sine=duration=5.4"])
+        .args(["-itsoffset", "0.4", "-f", "lavfi", "-i"])
+        .arg("color=gray:size=64x64:rate=25:duration=5,format=gray,geq=lum=40+N,format=yuv420p")
+        .args([
+            "-map",
+            "0",
+            "-map",
+            "1",
+            "-c:v",
+            "ffv1",
+            "-c:a",
+            "pcm_s16le",
+        ])
+        .arg(&i)
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let r = bin()
+        .arg("-i")
+        .arg(&i)
+        .arg("-o")
+        .arg(&o)
+        .args(["--denoise", "off", "--grain", "0", "--chunk-seconds", "2"])
+        .args(["--crf", "1", "--encoder", "cpu"])
+        .output()
+        .unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let seen = brightness(&o);
+    // 10 frames until the picture starts, then the 125 of the source.
+    assert_eq!(seen.len(), 135);
+    let source = brightness(&i);
+    for (n, v) in seen.iter().enumerate() {
+        let want = source[n.saturating_sub(10)];
+        assert!((v - want).abs() <= 1.0, "frame {n}: {v}, not {want}");
+    }
+}
+
+/// Stands in for the Python that runs QTGMC: passes the frames on as they are.
+#[cfg(unix)]
+#[test]
+fn qtgmc_runs_between_two_ffmpegs_and_its_failure_is_not_hidden() {
+    use std::os::unix::fs::PermissionsExt;
+    if !have_ffmpeg() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let (i, o) = (d.path().join("in.mp4"), d.path().join("out.mkv"));
+    make_clip(&i);
+    let python = |name: &str, body: &str| {
+        let p = d.path().join(name);
+        // Arguments: -I -c <script> check, or -I -c <script> width height ...
+        std::fs::write(
+            &p,
+            format!("#!/bin/sh\nif [ \"$4\" = check ]; then {body}\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    };
+    let run = |python: &Path, want: &str| {
+        bin()
+            .arg("-i")
+            .arg(&i)
+            .arg("-o")
+            .arg(&o)
+            .args(["--force", "--restart", "--chunk-seconds", "2"])
+            .args(["--deinterlacer", want, "--qtgmc-python"])
+            .arg(python)
+            .output()
+            .unwrap()
+    };
+    let good = python("good", "echo ok; exit 0; fi; exec cat");
+    let r = run(&good, "qtgmc");
+    let log = String::from_utf8_lossy(&r.stderr).into_owned();
+    assert!(r.status.success() && log.contains("QTGMC"), "{log}");
+    assert_eq!(frames(&o).0, "320,240,75");
+
+    // Not installed properly: an error if asked for, else bwdif.
+    let bad = python("bad", "echo no mvtools >&2; exit 1; fi; exit 1");
+    let r = run(&bad, "qtgmc");
+    assert!(!r.status.success());
+    assert!(String::from_utf8_lossy(&r.stderr).contains("no mvtools"));
+    let r = run(&bad, "auto");
+    let log = String::from_utf8_lossy(&r.stderr).into_owned();
+    assert!(r.status.success() && log.contains("bwdif instead"), "{log}");
+
+    // Breaks off half-way: the job fails rather than leaving a short video.
+    let dies = python("dies", "echo ok; exit 0; fi; head -c 300000; exit 3");
+    let r = run(&dies, "qtgmc");
+    assert!(!r.status.success());
+    assert!(String::from_utf8_lossy(&r.stderr).contains("QTGMC failed"));
+}
