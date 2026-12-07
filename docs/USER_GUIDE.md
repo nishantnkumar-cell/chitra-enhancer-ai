@@ -233,8 +233,8 @@ chitra-enhance remote photo.jpg another.jpg clip.mp4
 | | |
 |---|---|
 | Pictures | JPEG, PNG, WebP or TIFF in, JPEG XL out. Camera details and rotation are kept. Up to 50 MB, and about 30 megapixels when enlarged 2x |
-| Clips | Up to 60 seconds and 500 MB; MP4 out, with the settings the analysis suggests |
-| One at a time | Other jobs wait; uncollected clip results are removed after an hour |
+| Clips | Up to 60 seconds and 500 MB, and no more work than a minute of 4K at 60 frames a second once enlarged (so slow motion may need a shorter clip or 2x); MP4 out, with the settings the analysis suggests |
+| One at a time | Other jobs wait; a clip can be stopped while it waits or runs (`DELETE /v1/jobs/ID`); uncollected clip results are removed after an hour |
 | Safety | Keep the key private. Only your Tailscale devices can reach the service |
 
 Many browsers cannot show JPEG XL: save the file and open it in a photo viewer

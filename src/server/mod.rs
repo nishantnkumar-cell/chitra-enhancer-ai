@@ -67,7 +67,10 @@ impl Default for Config {
         Config {
             listen: vec![SocketAddr::from(([127, 0, 0, 1], 8765))],
             key: String::new(),
-            data: std::env::temp_dir().join("chitra-enhance-service"),
+            // This user's own data folder, not the shared temporary one.
+            data: crate::job::models_dir()
+                .and_then(|m| Some(m.parent()?.join("service")))
+                .unwrap_or_else(|| std::env::temp_dir().join("chitra-enhance-service")),
             models: None,
             model: None,
             photo_model: None,
@@ -196,6 +199,30 @@ impl Config {
     }
 }
 
+/// Makes sure only this user can see into the work folder: it must be a real
+/// folder this user owns (not one someone else made, or a link), and is set
+/// so that nobody else can read what is sent.
+#[cfg(unix)]
+fn keep_private(folder: &Path) -> Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let unusable =
+        |why: &str| anyhow::anyhow!("{} cannot hold the work files: {why}", folder.display());
+    let it = std::fs::symlink_metadata(folder)?;
+    if !it.is_dir() {
+        return Err(unusable("it is not a folder"));
+    }
+    // Whoever this program runs as owns what it creates.
+    let me = tempfile::tempfile_in(folder)
+        .map_err(|_| unusable("it cannot be written to"))?
+        .metadata()?
+        .uid();
+    if it.uid() != me {
+        return Err(unusable("it belongs to another user"));
+    }
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
 /// Removes what an earlier run left behind: only folders this service names.
 fn clear_old_jobs(data: &Path) {
     for entry in std::fs::read_dir(data).into_iter().flatten().flatten() {
@@ -219,6 +246,8 @@ pub fn run(
     config.check()?;
     std::fs::create_dir_all(&config.data)
         .with_context(|| format!("cannot use {}", config.data.display()))?;
+    #[cfg(unix)]
+    keep_private(&config.data)?;
     clear_old_jobs(&config.data);
     let key = guard::Key::new(&config.key).map_err(anyhow::Error::msg)?;
     let config = Arc::new(config);
@@ -372,6 +401,22 @@ mod tests {
         assert_eq!(Config::read(&f).unwrap().scale, 4);
         std::fs::write(&f, "{\"lisen\": []}").unwrap();
         assert!(Config::read(&f).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_work_folder_is_made_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let data = d.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o777)).unwrap();
+        keep_private(&data).unwrap();
+        let mode = std::fs::metadata(&data).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&data, &link).unwrap();
+        assert!(keep_private(&link).is_err(), "a link is refused");
     }
 
     #[test]

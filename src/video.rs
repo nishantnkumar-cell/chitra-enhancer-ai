@@ -480,7 +480,7 @@ impl Options {
         temporal: Option<&dyn Temporal>,
     ) -> String {
         format!(
-            "v4|{}|{:?}|{:?}|{}|{:?}{}|{:?}|{:?}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{}|{}",
+            "v5|{}|{:?}|{:?}|{}|{:?}{}|{:?}|{:?}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{}|{}",
             self.input.display(),
             self.denoise,
             self.deinterlace,
@@ -697,6 +697,41 @@ fn finished<T>(stage: ScopedJoinHandle<'_, T>) -> T {
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
+/// How much of the video a chunk takes from its start.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Span {
+    Seconds(f64),
+    /// Exactly this many frames: chunks that meet without a frame lost or
+    /// repeated, whatever the frame rate.
+    Frames(u64),
+    ToEnd,
+}
+
+/// Whole frames in a chunk. When both fields are kept, two frames come from each
+/// frame of the source, and a chunk must not start between them.
+fn frames_per_chunk(secs: f64, fps: f64, doubled: bool) -> u64 {
+    let pairs = if doubled { 2.0 } else { 1.0 };
+    ((secs * fps / pairs).round().max(1.0) * pairs) as u64
+}
+
+/// Where chunk `i` of `per_chunk` frames starts, and how much it takes. A
+/// chunk starts a quarter frame before its first frame, so that rounding
+/// never drops that frame and the frame before it is not taken.
+fn chunk_span(i: usize, chunks: usize, per_chunk: u64, fps: f64) -> (f64, Span) {
+    let first = i as u64 * per_chunk;
+    let start = if i == 0 {
+        0.0
+    } else {
+        (first as f64 - 0.25) / fps
+    };
+    let span = if i + 1 == chunks {
+        Span::ToEnd
+    } else {
+        Span::Frames(per_chunk)
+    };
+    (start, span)
+}
+
 /// Decodes, improves and encodes one chunk into `part`; returns its frame count.
 #[allow(clippy::too_many_arguments)]
 fn run_chunk(
@@ -705,7 +740,7 @@ fn run_chunk(
     engine: &mut dyn Engine,
     temporal: Option<&mut (dyn Temporal + 'static)>,
     start: f64,
-    dur: f64,
+    span: Span,
     part: &Path,
     bar: &ProgressBar,
     busy: &mut Busy,
@@ -715,18 +750,23 @@ fn run_chunk(
     let (ow, oh) = (w * s, h * s);
     let (fn_, fd) = o.out_fps(info);
     let mut dec = Command::new(&o.tools.ffmpeg)
-        .args([
-            "-v",
-            "error",
-            "-nostdin",
-            "-ss",
-            &format!("{start:.6}"),
-            "-t",
-            &format!("{dur:.6}"),
-        ])
+        .args(["-v", "error", "-nostdin", "-ss", &format!("{start:.6}")])
+        .args(match span {
+            Span::Seconds(d) => vec!["-t".to_string(), format!("{d:.6}")],
+            Span::Frames(_) | Span::ToEnd => Vec::new(),
+        })
         .arg("-i")
         .arg(&o.input)
         .args(["-an", "-sn", "-vf", &o.decode_filters(info)])
+        // Frames at exactly the rate the encoder is told: ffmpeg would
+        // otherwise pick the stream's nominal rate, and a variable-rate source
+        // (phones, screen recordings) would come out at another length than
+        // its sound.
+        .args(["-fps_mode", "cfr", "-r", &format!("{fn_}/{fd}")])
+        .args(match span {
+            Span::Frames(n) => vec!["-frames:v".to_string(), n.to_string()],
+            Span::Seconds(_) | Span::ToEnd => Vec::new(),
+        })
         .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -998,7 +1038,15 @@ pub fn preview(
     let started = Instant::now();
     let mut busy = Busy::default();
     let made = run_chunk(
-        o, info, engine, temporal, start, dur, &part, &bar, &mut busy,
+        o,
+        info,
+        engine,
+        temporal,
+        start,
+        Span::Seconds(dur),
+        &part,
+        &bar,
+        &mut busy,
     )
     .inspect_err(|_| _ = std::fs::remove_file(&part))?;
     let (startup, per_frame) = pace(
@@ -1080,7 +1128,12 @@ pub fn run(
     if o.input == o.output {
         bail!("the output must not be the input");
     }
-    let chunks = ((info.duration / o.chunk_secs).ceil() as usize).max(1);
+    // Chunks hold a whole number of frames, so they join without a frame
+    // repeated or lost (29.97 frames a second makes 899.1 in 30 s).
+    let fps = o.out_fps(info).0 as f64 / o.out_fps(info).1 as f64;
+    let total_frames = ((info.duration * fps).round() as u64).max(1);
+    let per_chunk = frames_per_chunk(o.chunk_secs, fps, o.double_rate && o.interlaced(info));
+    let chunks = total_frames.div_ceil(per_chunk) as usize;
     let work = work_dir(&o.output);
     let (size, mtime) = file_stamp(&o.input)?;
     let settings = o.settings_key(info, engine, temporal.as_deref());
@@ -1121,8 +1174,6 @@ pub fn run(
     let resumed = state.done.len();
     save_state(&work, &state)?;
 
-    let fps = o.out_fps(info).0 as f64 / o.out_fps(info).1 as f64;
-    let total_frames = (info.duration * fps).round() as u64;
     let bar = ProgressBar::new(total_frames);
     bar.set_style(
         ProgressStyle::with_template(
@@ -1130,7 +1181,6 @@ pub fn run(
         )
         .unwrap_or_else(|_| ProgressStyle::default_bar()),
     );
-    let per_chunk = (o.chunk_secs * fps).round() as u64;
     bar.set_position(resumed as u64 * per_chunk);
     report(&bar);
     if resumed > 0 {
@@ -1152,8 +1202,7 @@ pub fn run(
             }
             .into());
         }
-        let start = i as f64 * o.chunk_secs;
-        let dur = (info.duration - start).min(o.chunk_secs);
+        let (start, span) = chunk_span(i, chunks, per_chunk, fps);
         bar.set_message(format!("chunk {}/{chunks}", i + 1));
         let part = work.join(format!("chunk_{i:05}.part.mkv"));
         match run_chunk(
@@ -1162,7 +1211,7 @@ pub fn run(
             engine,
             temporal.as_deref_mut(),
             start,
-            dur,
+            span,
             &part,
             &bar,
             &mut busy,
@@ -1399,7 +1448,10 @@ mod tests {
     fn options_change_the_chain() {
         let mut o = opts();
         o.double_rate = true;
-        assert!(o.decode_filters(&dv()).starts_with("bwdif=mode=send_field"));
+        assert!(
+            o.decode_filters(&dv())
+                .starts_with("bwdif=mode=send_field:parity=auto:deint=all,")
+        );
         assert_eq!(o.out_fps(&dv()), (60000, 1001));
         o.deinterlace = Deinterlace::Off;
         o.denoise = Denoise::Off;
@@ -1414,6 +1466,26 @@ mod tests {
         );
         assert_eq!(o.out_fps(&v), (30000, 1001));
         assert_eq!(o.frame_size(&v), (160, 98));
+    }
+
+    #[test]
+    fn chunks_hold_whole_frames_and_meet_without_a_gap_or_overlap() {
+        // 29.97 frames a second: 30 s would be 899.1 frames; chunks take 899.
+        let fps = 30000.0 / 1001.0;
+        let per = frames_per_chunk(30.0, fps, false);
+        assert_eq!(per, 899);
+        // 10 s of both fields would be 599.4 frames: never an odd number.
+        assert_eq!(frames_per_chunk(10.0, fps * 2.0, true), 600);
+        assert_eq!(chunk_span(0, 3, per, fps), (0.0, Span::Frames(899)));
+        let (start, span) = chunk_span(1, 3, per, fps);
+        assert_eq!(span, Span::Frames(899));
+        // Just before frame 899, and after frame 898.
+        assert!(start < 899.0 / fps && start > 898.0 / fps, "{start}");
+        assert_eq!(
+            chunk_span(2, 3, per, fps).1,
+            Span::ToEnd,
+            "the last takes the rest"
+        );
     }
 
     #[test]
