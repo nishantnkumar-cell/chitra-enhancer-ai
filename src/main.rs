@@ -96,6 +96,11 @@ struct Args {
     /// much higher also sharpens leftover noise.
     #[arg(long, default_value_t = 0)]
     sharpen: u32,
+    /// Steady the enlarged picture over time, 0..100: shimmer in fine detail is
+    /// averaged away along the movement in the picture. About 50 suits an AI
+    /// model on tape footage. Uses the processor.
+    #[arg(long, default_value_t = 0)]
+    smooth: u32,
     /// How much of the AI model's result to use, 0..100. Below 100 a plain
     /// enlargement is mixed in, which looks closer to the original.
     #[arg(long, default_value_t = 100, requires = "model", value_parser = clap::value_parser!(u32).range(0..=100))]
@@ -1071,6 +1076,7 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
         dehalo: a.dehalo,
         brighten: a.brighten,
         sharpen: a.sharpen,
+        smooth: a.smooth,
     };
     o.check_picture(&info)?;
     let mut engine = make_engine(&a, a.model.as_deref(), false)?;

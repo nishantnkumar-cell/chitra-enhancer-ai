@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::engine::Engine;
 use crate::ffmpeg::{Tools, VideoInfo};
 use crate::infer::{plane_from_rgb8, rgb8_from_plane};
+use crate::smooth::Smoother;
 use crate::temporal::{Temporal, Window};
 
 /// When set, `PROGRESS done total` lines are printed on stdout (for the GUI).
@@ -141,6 +142,9 @@ pub struct Options {
     /// How much to sharpen the enlarged picture (contrast-adaptive, on the
     /// brightness only), 0 (off) to 100.
     pub sharpen: u32,
+    /// How much to steady the enlarged picture over time (see `smooth`), 0 (off)
+    /// to 100.
+    pub smooth: u32,
     /// For tests: stop (as if by Ctrl-C) after this many chunks of this run.
     pub stop_after_chunks: Option<usize>,
 }
@@ -235,6 +239,9 @@ impl Options {
         }
         if self.sharpen > 100 {
             bail!("--sharpen must be 0 to 100");
+        }
+        if self.smooth > 100 {
+            bail!("--smooth must be 0 to 100");
         }
         Ok(())
     }
@@ -473,7 +480,7 @@ impl Options {
         temporal: Option<&dyn Temporal>,
     ) -> String {
         format!(
-            "v5|{}|{:?}|{:?}|{}|{:?}{}|{:?}|{:?}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{}",
+            "v5|{}|{:?}|{:?}|{}|{:?}{}|{:?}|{:?}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{}|{}|{}|{}",
             self.input.display(),
             self.denoise,
             self.deinterlace,
@@ -492,6 +499,7 @@ impl Options {
             self.dehalo,
             self.brighten,
             self.sharpen,
+            self.smooth,
         )
     }
 }
@@ -548,6 +556,7 @@ pub struct Busy {
     pub decode: Duration,
     pub denoise: Duration,
     pub enlarge: Duration,
+    pub smooth: Duration,
     /// Waiting for ffmpeg to take the frames and encode them.
     pub encode: Duration,
     /// From the start of the first chunk to its first finished frame.
@@ -558,10 +567,12 @@ impl std::fmt::Display for Busy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "decoding {:.0} s, AI denoising {:.0} s, enlarging {:.0} s, encoding {:.0} s",
+            "decoding {:.0} s, AI denoising {:.0} s, enlarging {:.0} s, smoothing {:.0} s, \
+             encoding {:.0} s",
             self.decode.as_secs_f64(),
             self.denoise.as_secs_f64(),
             self.enlarge.as_secs_f64(),
+            self.smooth.as_secs_f64(),
             self.encode.as_secs_f64()
         )
     }
@@ -621,11 +632,12 @@ fn denoise_stage(
     }
 }
 
+/// Passes on each frame as it was and enlarged.
 fn enlarge_stage(
     engine: &mut dyn Engine,
     (w, h): (usize, usize),
     from: Receiver<Vec<u8>>,
-    to: SyncSender<Vec<u8>>,
+    to: SyncSender<(Vec<u8>, Vec<u8>)>,
 ) -> Result<Duration> {
     let mut busy = Duration::ZERO;
     for frame in from {
@@ -635,11 +647,48 @@ fn enlarge_stage(
         let started = Instant::now();
         let better = engine.process(&frame, w, h)?;
         busy += started.elapsed();
-        if to.send(better).is_err() {
+        if to.send((frame, better)).is_err() {
             break;
         }
     }
     Ok(busy)
+}
+
+/// Steadies the enlarged frames, or just passes them on.
+fn smooth_stage(
+    mut smoother: Option<Smoother>,
+    from: Receiver<(Vec<u8>, Vec<u8>)>,
+    to: SyncSender<Vec<u8>>,
+) -> Duration {
+    let mut busy = Duration::ZERO;
+    let Some(smoother) = &mut smoother else {
+        for (_, big) in from {
+            if to.send(big).is_err() {
+                break;
+            }
+        }
+        return busy;
+    };
+    loop {
+        let frame = from.recv().ok();
+        let last = frame.is_none();
+        let mut started = Instant::now();
+        if let Some((small, big)) = frame {
+            smoother.push(&small, big);
+        }
+        while !STOP.load(Ordering::Relaxed)
+            && let Some(steady) = smoother.pull(last)
+        {
+            busy += started.elapsed();
+            if to.send(steady).is_err() {
+                return busy;
+            }
+            started = Instant::now();
+        }
+        if last || STOP.load(Ordering::Relaxed) {
+            return busy;
+        }
+    }
 }
 
 fn finished<T>(stage: ScopedJoinHandle<'_, T>) -> T {
@@ -753,6 +802,7 @@ fn run_chunk(
         .spawn()
         .context("cannot start the ffmpeg encoder")?;
 
+    let smoother = (o.smooth > 0).then(|| Smoother::new(w, h, s, o.smooth));
     let begun = Instant::now();
     let out = dec.stdout.take().context("no decoder output")?;
     let mut sink = enc.stdin.take().context("no encoder input")?;
@@ -760,6 +810,7 @@ fn run_chunk(
     let mut encoder_gone = false;
     let worked: Result<()> = std::thread::scope(|s| {
         let (raw_to, raw) = sync_channel(QUEUE);
+        let (pair_to, pair) = sync_channel(QUEUE);
         let (big_to, big) = sync_channel::<Vec<u8>>(QUEUE);
         let reader = s.spawn(move || read_stage(out, w * h * 3, raw_to));
         let (cleaner, clean) = match temporal {
@@ -770,7 +821,8 @@ fn run_chunk(
             }
             None => (None, raw),
         };
-        let enlarger = s.spawn(move || enlarge_stage(engine, (w, h), clean, big_to));
+        let enlarger = s.spawn(move || enlarge_stage(engine, (w, h), clean, pair_to));
+        let steadier = s.spawn(move || smooth_stage(smoother, pair, big_to));
         // Leaving this loop drops `big`, which stops the stages one by one.
         for better in big {
             if STOP.load(Ordering::Relaxed) {
@@ -790,6 +842,7 @@ fn run_chunk(
             bar.inc(1);
             report(bar);
         }
+        busy.smooth += finished(steadier);
         let enlarged = finished(enlarger);
         let cleaned = cleaner.map(finished).transpose();
         let read = finished(reader);
@@ -1240,6 +1293,7 @@ mod tests {
             dehalo: 0,
             brighten: 0,
             sharpen: 0,
+            smooth: 0,
         }
     }
 
@@ -1395,6 +1449,9 @@ mod tests {
             o.encode_filters()[1],
             "format=yuv444p,cas=strength=0.20:planes=1"
         );
+        o.smooth = 101;
+        assert!(o.check_picture(&dv()).is_err());
+        o.smooth = 0;
         o.sharpen = 101;
         assert!(o.check_picture(&dv()).is_err());
     }

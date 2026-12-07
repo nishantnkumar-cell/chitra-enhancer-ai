@@ -55,6 +55,8 @@ pub struct Settings {
     pub brighten: u32,
     /// 0..=100: sharpens the enlarged picture.
     pub sharpen: u32,
+    /// 0..=100: steadies the enlarged video over time.
+    pub smooth: u32,
     /// 0..=100: how much of the AI model's result is used.
     pub ai_strength: u32,
     /// 0..=100: sharpening as part of the AI step.
@@ -94,6 +96,7 @@ impl Default for Settings {
             dehalo: 0,
             brighten: 0,
             sharpen: 0,
+            smooth: 0,
             ai_strength: 100,
             ai_sharpen: 0,
         }
@@ -242,6 +245,7 @@ impl Settings {
         self.colour_align = s.colour_align;
         self.dehalo = s.dehalo;
         self.brighten = s.brighten;
+        self.smooth = s.smooth;
     }
 
     /// Arguments that analyse the input and print suggestions.
@@ -447,6 +451,9 @@ impl Settings {
             }
             if self.sharpen > 0 {
                 a.extend(["--sharpen".into(), self.sharpen.to_string()]);
+            }
+            if self.smooth > 0 {
+                a.extend(["--smooth".into(), self.smooth.to_string()]);
             }
             if let Some(g) = self.grain {
                 a.extend(["--grain".into(), g.to_string()]);
@@ -909,6 +916,7 @@ mod tests {
             colour_align: Some((2, 3)),
             dehalo: 40,
             brighten: 25,
+            smooth: 50,
         };
         s.apply(&sug, Some("/m/up.onnx".into()), Some("/m/dn.onnx".into()));
         let a = s.args();
@@ -921,6 +929,9 @@ mod tests {
         assert_eq!(at(&a, "--brighten").as_deref(), Some("25"));
         assert_eq!(at(&a, "--colour-align").as_deref(), Some("2:3"));
         assert_eq!(at(&a, "--dehalo").as_deref(), Some("40"));
+        assert_eq!(at(&a, "--smooth").as_deref(), Some("50"));
+        s.smooth = 0;
+        assert!(!s.args().contains(&"--smooth".to_string()));
         s.colour_shift = Some((-4, 2));
         assert_eq!(at(&s.args(), "--colour-shift").as_deref(), Some("-4:2"));
         assert!(a.contains(&"--double-rate".to_string()));

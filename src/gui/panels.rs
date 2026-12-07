@@ -642,6 +642,14 @@ impl App {
         let s = &mut self.sc.s;
         slide(
             ui,
+            "Smooth over time",
+            &mut s.smooth,
+            0..=100,
+            or_off,
+            "Calms shimmer in fine detail. About 50 suits tape footage.",
+        );
+        slide(
+            ui,
             "Sharpen",
             &mut s.sharpen,
             0..=100,
