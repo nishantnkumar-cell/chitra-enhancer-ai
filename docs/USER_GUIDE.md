@@ -113,6 +113,7 @@ chitra-enhance -i wedding.iso -o wedding/ --title all   # every title, into a fo
 | Setting | Command | When to change it |
 |---|---|---|
 | Interlaced tape | `--deinterlace auto/on/off` | Leave on *auto*. Force *on* if you still see comb-like teeth on moving edges. |
+| Deinterlacing method | `--deinterlacer auto/bwdif/qtgmc` | QTGMC is steadier on tape. It is an optional extra; *auto* uses it once installed (see the README). |
 | Keep both half-pictures | `--double-rate` | Smoother movement for handheld footage. Takes about twice as long. |
 | Simple denoise | `--denoise off/light/medium/strong` | Raise it only if the picture is visibly grainy. Too much looks painted. |
 | Five-frame AI denoising | `--temporal-model`, `--temporal-sigma` | For heavy grain. *Measure now* sets the noise level; lower it if detail disappears. |
