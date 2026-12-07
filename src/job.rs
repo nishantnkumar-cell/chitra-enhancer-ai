@@ -53,7 +53,7 @@ pub struct Settings {
     pub colour_align: Option<(i32, i32)>,
     /// 0..=100: softens bright outlines from camera sharpening.
     pub dehalo: u32,
-    /// 0..=100: lifts shadows and middle tones before enlarging.
+    /// 0..=100: lifts shadows and middle tones.
     pub brighten: u32,
     /// 0..=100: sharpens the enlarged picture.
     pub sharpen: u32,
@@ -114,7 +114,7 @@ pub fn is_photo(p: &Path) -> bool {
         p.extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
             .as_deref(),
-        Some("jpg" | "jpeg" | "png" | "webp" | "bmp" | "gif" | "tif" | "tiff")
+        Some("jpg" | "jpeg" | "png" | "webp" | "bmp" | "gif" | "tif" | "tiff" | "jxl")
     )
 }
 
@@ -378,6 +378,12 @@ impl Settings {
             .is_some_and(|m| m.as_os_str() == crate::flashvsr::NAME)
     }
 
+    pub fn uses_seedvr2(&self) -> bool {
+        self.model
+            .as_ref()
+            .is_some_and(|m| m.as_os_str() == crate::seedvr2::NAME)
+    }
+
     /// Arguments for `chitra-enhance` (without the program name).
     pub fn args(&self) -> Vec<String> {
         let s = |p: &Path| p.to_string_lossy().into_owned();
@@ -422,6 +428,9 @@ impl Settings {
         if self.overwrite && !folder {
             a.push("--force".into());
         }
+        if self.brighten > 0 {
+            a.extend(["--brighten".into(), self.brighten.to_string()]);
+        }
         if !is_photo(&self.input) {
             let denoise = if self.five_frame {
                 "off"
@@ -463,9 +472,6 @@ impl Settings {
             }
             if self.dehalo > 0 {
                 a.extend(["--dehalo".into(), self.dehalo.to_string()]);
-            }
-            if self.brighten > 0 {
-                a.extend(["--brighten".into(), self.brighten.to_string()]);
             }
             if self.sharpen > 0 {
                 a.extend(["--sharpen".into(), self.sharpen.to_string()]);
@@ -635,6 +641,18 @@ mod tests {
         }
         (s.ai_strength, s.ai_sharpen) = (100, 0);
         assert!(!s.args().join(" ").contains("--ai-"));
+    }
+
+    #[test]
+    fn a_photo_can_be_brightened() {
+        let mut s = Settings {
+            input: "p.jxl".into(),
+            ..Default::default()
+        };
+        assert!(!s.args().join(" ").contains("--brighten"));
+        s.brighten = 30;
+        assert!(s.args().join(" ").contains("--brighten 30"));
+        assert!(!s.args().join(" ").contains("--denoise"));
     }
 
     #[test]

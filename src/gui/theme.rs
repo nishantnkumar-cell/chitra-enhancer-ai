@@ -370,11 +370,12 @@ pub fn card(ui: &mut Ui, number: Option<usize>, title: &str, sub: &str, on: bool
     let enabled = ui.is_enabled();
     let dim = |c: Color32| if enabled { c } else { c.gamma_multiply(0.5) };
     let small = egui::TextStyle::Small.resolve(ui.style());
-    let name = ui.painter().layout_no_wrap(
+    let mut job = egui::text::LayoutJob::single_section(
         title.into(),
-        FontId::new(14.0, strong_family()),
-        dim(p.text),
+        egui::TextFormat::simple(FontId::new(14.0, strong_family()), dim(p.text)),
     );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(wide - left - pad);
+    let name = ui.painter().layout_job(job);
     let line = ui
         .painter()
         .layout(sub.into(), small, dim(p.muted), wide - left - pad);

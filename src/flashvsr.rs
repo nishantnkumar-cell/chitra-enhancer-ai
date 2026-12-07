@@ -39,7 +39,8 @@ pub fn usual_folder() -> Option<PathBuf> {
     Some(crate::job::models_dir()?.with_file_name(NAME))
 }
 
-fn python(folder: &Path) -> PathBuf {
+/// The Python of an extra that is installed in `folder`.
+pub(crate) fn python(folder: &Path) -> PathBuf {
     if cfg!(windows) {
         folder.join("venv").join("Scripts").join("python.exe")
     } else {

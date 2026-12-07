@@ -17,6 +17,7 @@ pub mod onnx;
 pub mod options;
 pub mod photo;
 pub mod qtgmc;
+pub mod seedvr2;
 #[cfg(feature = "server")]
 pub mod server;
 pub mod shrink;

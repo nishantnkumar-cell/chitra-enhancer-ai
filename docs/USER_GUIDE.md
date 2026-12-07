@@ -39,10 +39,11 @@ format first only loses detail.
 
 ## 3. The easy way: the window
 
-**Video** and **Picture** at the top switch between two screens. On both, the steps
+**Video** and **Photo** at the top switch between two screens. For a video the steps
 are on the left in the order they happen, the options of the chosen step are on
-the right, and the original and the result are in the middle. **Light** or **Dark**
-changes the look; **Settings** holds the hardware options.
+the right, and the original and the result are in the middle. A photo is done in one
+step, so everything there is to set is on the right. **Light** or **Dark** changes the
+look; **Settings** holds the hardware options.
 
 ### A video
 
@@ -66,16 +67,29 @@ trust your eyes.
 The result is saved next to the original as `name-enhanced.mp4`. For a DVD drive
 or disc folder it goes to your home folder.
 
-### Pictures
+### A photo
 
-1. Press **Add pictures** or **Add a folder**, or drop pictures on the window.
-2. Click the part you want to judge and press **Try this part**. Only that part is
-   enhanced, so it is quick. Drag the line to compare.
-3. Press **Enhance all**, or **Only this one**. A tick marks each finished picture.
+1. Press **Add photos** or **Add a folder**, or drop photos on the window.
+2. Choose the AI model and the size if you want others. *AI strength* below 100%
+   mixes in a plain enlargement, *Sharpness* makes edges steeper, and *Brightness*
+   lifts the dark parts; the photo shows the brightness as you move it.
+3. Press **Enhance**. The result is saved and shown against the original: drag the
+   line to compare. With several photos there are **Enhance all** and **Only this one**.
+
+For a large photo, click a part and press **Try this part** to see the settings on that
+part only.
+
+Not happy with the result? Change something and press **Enhance** again: both results
+are kept, the second as `name-enhanced-2.jxl`. Choose **Replace** to keep only the
+newest. **Enhance the result** opens the saved result as a new photo, to enhance it
+further. *Enhance all* leaves out photos already done with the same settings.
 
 Results go next to the originals as `name-enhanced.jxl`, or into `folder-enhanced`
-when you added a folder; the *Save* step changes the format and the place. Pictures
-that were done before are left out unless **Replace earlier results** is ticked.
+when you added a folder. *Save* changes the format and the place.
+
+**SeedVR2** in the list of models draws the most natural detail and is far slower.
+The window says how well it suits your computer and about how long your photo will
+take, and installs it when you press **Install** (see the README).
 
 **Details** at the bottom shows the matching command and what the program says.
 
@@ -119,11 +133,13 @@ chitra-enhance -i wedding.iso -o wedding/ --title all   # every title, into a fo
 | Five-frame AI denoising | `--temporal-model`, `--temporal-sigma` | For heavy grain. *Measure now* sets the noise level; lower it if detail disappears. |
 | AI upscaler | `--model`, `--scale` | Sharper edges when enlarging. Far slower without a graphics card. |
 | FlashVSR | `--model flashvsr`, `--flashvsr-colours source/model` | Looks the sharpest because it invents detail, faces included. Very slow, needs a large NVIDIA card, video only. An optional extra (see the README). Try a preview first. |
+| SeedVR2 | `--model seedvr2` | The most natural detail, for photos only. Minutes a photo without a large NVIDIA card. An optional extra: `chitra-enhance models get seedvr2`. |
 | AI strength | `--ai-strength 0-100` | Below 100 a plain enlargement is mixed in, for a result closer to the original. |
 | Sharpen during AI | `--ai-sharpen 0-100` | Makes edges steeper without bright outlines. Costs almost no time on a graphics card. |
 | Sharpen | `--sharpen 0-100` | The same idea after the AI step. Use one of the two. |
 | Smooth over time | `--smooth 0-100` | Calms shimmer in fine detail after the AI step. About 50; lower it if moving things look soft. |
 | Film grain | `--grain 0-30` | A little (about 3) stops cleaned video looking plastic. |
+| Brighten | `--brighten 0-100` | Lifts the dark parts of a video or photo. Black and white stay as they are. |
 | Cut black edges | `--crop L:R:T:B` | Removes the black strips at the sides. |
 | Soften edge outlines | `--dehalo 0-100` | For bright rims around dark objects. About 40; higher turns soft. |
 | Line up colour | `--colour-align BLUE:RED` | For colour spilling above or below objects, common on tape. |
@@ -201,7 +217,8 @@ graphics on Linux are not used yet.
 ## 8. Photos
 
 Give the program a photo instead of a video. It writes a 16-bit `.jxl` or `.png`
-and keeps the colour profile and camera information. Heavily compressed JPEGs can
+and keeps the colour profile and camera information. JPEG XL is read too, so a result
+can be enhanced again. Heavily compressed JPEGs can
 use a second model for cleaning (`--model-compressed`).
 
 ## 9. Using one computer from your others

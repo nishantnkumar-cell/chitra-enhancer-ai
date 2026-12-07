@@ -11,6 +11,7 @@ use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 use rayon::prelude::*;
 
 use crate::engine::Engine;
+use crate::finish::BRIGHTNESS;
 use crate::tiler::Plane;
 
 /// Decoded pixels may not exceed this (a hostile file cannot ask for more).
@@ -31,6 +32,16 @@ pub struct Options {
     pub force: bool,
     /// Only this part: left, top, width, height in pixels (kept inside the picture).
     pub part: Option<[u32; 4]>,
+    /// 0..=100: lifts the shadows and middle tones of the result.
+    pub brighten: u32,
+}
+
+/// Lifts the shadows and middle tones of one RGB pixel (0..=1) like `--brighten`
+/// does for video: a curve on the brightness that leaves black and white alone.
+pub fn brighter(rgb: [f32; 3], strength: u32) -> [f32; 3] {
+    let light: f32 = rgb.iter().zip(BRIGHTNESS).map(|(v, k)| v * k).sum();
+    let more = light.powf(100.0 / (100.0 + strength as f32)) - light;
+    rgb.map(|v| (v + more).clamp(0.0, 1.0))
 }
 
 /// `want` (left, top, width, height) moved and cut to fit a `w` x `h` picture.
@@ -119,21 +130,73 @@ pub fn decode_with_limit(bytes: &[u8], max_pixels: u64) -> Result<Photo> {
 /// The upright pixels, the colour profile and the EXIF (with the rotation removed).
 type Read = (DynamicImage, Option<Vec<u8>>, Option<Vec<u8>>);
 
+/// A JPEG XL file: bare, or in its container.
+fn is_jxl(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xFF, 0x0A]) || bytes.starts_with(b"\0\0\0\x0CJXL \r\n\x87\n")
+}
+
+/// The EXIF of a JPEG XL container. It usually comes last, where the decoder
+/// does not find it.
+fn jxl_exif(mut bytes: &[u8]) -> Option<Vec<u8>> {
+    loop {
+        let (size, rest) = bytes.split_first_chunk::<4>()?;
+        let (kind, rest) = rest.split_first_chunk::<4>()?;
+        let (inside, rest) = match u32::from_be_bytes(*size) {
+            0 => (rest, &[][..]), // up to the end of the file
+            1 => {
+                let (size, rest) = rest.split_first_chunk::<8>()?;
+                let size = usize::try_from(u64::from_be_bytes(*size)).ok()?;
+                rest.split_at_checked(size.checked_sub(16)?)?
+            }
+            n => rest.split_at_checked((n as usize).checked_sub(8)?)?,
+        };
+        if kind == b"Exif" {
+            let (skip, exif) = inside.split_first_chunk::<4>()?;
+            return Some(exif.get(u32::from_be_bytes(*skip) as usize..)?.to_vec());
+        }
+        bytes = rest;
+    }
+}
+
 fn read(bytes: &[u8], max_pixels: u64) -> Result<Read> {
-    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = Limits::default();
     limits.max_alloc = Some(2 << 30);
+    if is_jxl(bytes) {
+        // A file that breaks off would come out as part of a picture, and its
+        // decoder can fail badly on one (found by the fuzzer).
+        let whole = jxl_oxide::JxlImage::builder()
+            .alloc_tracker(jxl_oxide::AllocTracker::with_limit(2 << 30))
+            .read(Cursor::new(bytes))
+            .is_ok_and(|i| i.num_loaded_keyframes() > 0);
+        if !whole {
+            bail!("cannot read this image: the JPEG XL file is damaged or incomplete");
+        }
+        let mut decoder = jxl_oxide::integration::JxlDecoder::new(Cursor::new(bytes))
+            .context("cannot read this image")?;
+        decoder.set_limits(limits)?;
+        // Its pixels are already upright, whatever the EXIF says.
+        return read_from(decoder, max_pixels, Some(jxl_exif(bytes)));
+    }
+    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     reader.limits(limits);
-    let mut decoder = reader.into_decoder().context("cannot read this image")?;
+    let decoder = reader.into_decoder().context("cannot read this image")?;
+    read_from(decoder, max_pixels, None)
+}
+
+/// `upright`: the pixels need no turning, and this is the EXIF.
+fn read_from(
+    mut decoder: impl ImageDecoder,
+    max_pixels: u64,
+    upright: Option<Option<Vec<u8>>>,
+) -> Result<Read> {
     let (w, h) = decoder.dimensions();
     if u64::from(w) * u64::from(h) > max_pixels {
         bail!("image too large ({w}x{h})");
     }
     let icc = decoder.icc_profile().ok().flatten();
-    let exif = decoder
-        .exif_metadata()
-        .ok()
-        .flatten()
+    let turn = upright.is_none();
+    let exif = upright
+        .unwrap_or_else(|| decoder.exif_metadata().ok().flatten())
         .map(|mut e| {
             if e.starts_with(b"Exif\0\0") {
                 e.drain(..6);
@@ -141,7 +204,10 @@ fn read(bytes: &[u8], max_pixels: u64) -> Result<Read> {
             e
         })
         .filter(|e| e.starts_with(b"II*\0") || e.starts_with(b"MM\0*"));
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let orientation = match turn {
+        true => decoder.orientation().unwrap_or(Orientation::NoTransforms),
+        false => Orientation::NoTransforms,
+    };
     let mut img = DynamicImage::from_decoder(decoder).context("cannot decode this image")?;
     img.apply_orientation(orientation);
     let exif = exif.map(|mut e| {
@@ -211,6 +277,9 @@ pub fn run(o: &Options, bytes: &[u8], engine: &mut dyn Engine) -> Result<Summary
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
+    if o.brighten > 100 {
+        bail!("--brighten must be 0 to 100");
+    }
     if ext != "jxl" && ext != "png" {
         bail!("the output must end in .jxl or .png (16-bit)");
     }
@@ -228,7 +297,13 @@ pub fn run(o: &Options, bytes: &[u8], engine: &mut dyn Engine) -> Result<Summary
             engine.scale()
         );
     }
-    let big = engine.process_plane(&photo.plane)?;
+    let mut big = engine.process_plane(&photo.plane)?;
+    if o.brighten > 0 {
+        let pixels = big.data.as_chunks_mut::<3>().0;
+        pixels
+            .par_iter_mut()
+            .for_each(|p| *p = brighter(*p, o.brighten));
+    }
     // The original picture is not needed while the result is written.
     let (in_w, in_h) = (photo.plane.w, photo.plane.h);
     photo.plane.data = Vec::new();
@@ -273,6 +348,7 @@ mod tests {
             jxl_distance: 1.0,
             force: false,
             part: None,
+            brighten: 0,
         }
     }
 
@@ -298,6 +374,124 @@ mod tests {
         // The JPEG XL decodes back to the same size.
         let jxl = std::fs::read(d.path().join("out.jxl")).unwrap();
         assert!(jxl.starts_with(&[0xFF, 0x0A]) || jxl.starts_with(b"\0\0\0\x0cJXL "));
+    }
+
+    #[test]
+    fn a_jpeg_xl_file_that_breaks_off_is_refused() {
+        // Found by the fuzzer: the decoder panicked on these bytes.
+        let found: &[u8] = &[255, 10, 255, 10, 10, 50, 39, 80, 49, 80, 39, 49, 96];
+        assert!(decode(found).is_err());
+        let d = tempfile::tempdir().unwrap();
+        let bytes = png_bytes(64, 48);
+        std::fs::write(d.path().join("in.png"), &bytes).unwrap();
+        let o = opts(d.path(), "out.jxl");
+        run(&o, &bytes, &mut Lanczos::new(2)).unwrap();
+        let whole = std::fs::read(&o.output).unwrap();
+        assert!(decode(&whole).is_ok());
+        for n in (0..whole.len() - 1).step_by(7) {
+            assert!(
+                decode(&whole[..n]).is_err(),
+                "cut at {n} of {}",
+                whole.len()
+            );
+        }
+    }
+
+    /// `JXL_TRIES=20000 cargo test --release --lib damaged_jpeg_xl -- --ignored`
+    #[test]
+    #[ignore]
+    fn damaged_jpeg_xl_never_panics() {
+        let d = tempfile::tempdir().unwrap();
+        let bytes = png_bytes(24, 16);
+        std::fs::write(d.path().join("in.png"), &bytes).unwrap();
+        let o = opts(d.path(), "out.jxl");
+        run(&o, &bytes, &mut Lanczos::new(1)).unwrap();
+        let good = std::fs::read(&o.output).unwrap();
+        let tries = std::env::var("JXL_TRIES").map_or(1000, |n| n.parse().unwrap());
+        let mut seed = 88172645463325252u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as usize
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        let mut slowest = std::time::Duration::ZERO;
+        for i in 0..tries {
+            let mut b = if i % 2 == 0 {
+                good.clone()
+            } else {
+                let n = next() % 60 + 1;
+                [vec![255, 10], (0..n).map(|_| next() as u8).collect()].concat()
+            };
+            for _ in 0..next() % 4 {
+                let at = next() % b.len();
+                b[at] ^= 1 << (next() % 8);
+            }
+            let started = std::time::Instant::now();
+            if std::panic::catch_unwind(|| drop(decode_with_limit(&b, 4_000_000))).is_err() {
+                seen.insert(b);
+            }
+            slowest = slowest.max(started.elapsed());
+        }
+        println!("{tries} tries, the slowest took {slowest:?}");
+        assert!(
+            seen.is_empty(),
+            "{} panics, first {:?}",
+            seen.len(),
+            seen.first()
+        );
+    }
+
+    #[test]
+    fn a_result_can_be_enhanced_again() {
+        let d = tempfile::tempdir().unwrap();
+        let first = opts(d.path(), "one.jxl");
+        run(&first, &jpeg_with_exif(), &mut Lanczos::new(2)).unwrap();
+        let bytes = std::fs::read(&first.output).unwrap();
+        let before = decode(&jpeg_with_exif()).unwrap();
+        let again = decode(&bytes).unwrap();
+        assert_eq!(
+            (again.plane.w, again.plane.h),
+            (before.plane.w * 2, before.plane.h * 2),
+            "upright, and not turned a second time"
+        );
+        let mean = |p: &Plane| p.data.iter().sum::<f32>() / p.data.len() as f32;
+        let (a, b) = (mean(&before.plane), mean(&again.plane));
+        assert!((a - b).abs() < 0.02, "same colours: {a} {b}");
+        assert!(again.exif.is_some());
+        let mut second = opts(d.path(), "two.png");
+        second.input = first.output.clone();
+        let s = run(&second, &bytes, &mut Lanczos::new(2)).unwrap();
+        assert_eq!(s.out_size.0 as usize, before.plane.w * 4);
+    }
+
+    #[test]
+    fn brightening_lifts_the_middle_and_keeps_black_and_white() {
+        assert_eq!(brighter([0.0; 3], 50), [0.0; 3]);
+        assert!(
+            brighter([1.0; 3], 50)
+                .iter()
+                .all(|v| (v - 1.0).abs() < 1e-5)
+        );
+        assert!(
+            brighter([0.25; 3], 100)
+                .iter()
+                .all(|v| (v - 0.5).abs() < 1e-5)
+        );
+        let d = tempfile::tempdir().unwrap();
+        let mut o = opts(d.path(), "bright.png");
+        let mean = |f: &Path| {
+            let p = decode(&std::fs::read(f).unwrap()).unwrap().plane;
+            p.data.iter().sum::<f32>() / p.data.len() as f32
+        };
+        run(&o, &png_bytes(16, 12), &mut Lanczos::new(2)).unwrap();
+        let plain = mean(&o.output);
+        (o.brighten, o.force) = (40, true);
+        run(&o, &png_bytes(16, 12), &mut Lanczos::new(2)).unwrap();
+        assert!(mean(&o.output) > plain + 0.02);
+        o.brighten = 101;
+        assert!(run(&o, &png_bytes(16, 12), &mut Lanczos::new(2)).is_err());
     }
 
     #[test]
@@ -430,6 +624,7 @@ mod tests {
             jxl_distance: 1.0,
             force: false,
             part: None,
+            brighten: 0,
         };
         run(&o, &bytes, &mut Lanczos::new(1)).unwrap();
         let jxl = std::fs::read(&o.output).unwrap();

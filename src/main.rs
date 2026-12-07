@@ -8,10 +8,11 @@ use chitra_enhance::engine::{Engine, Lanczos};
 use chitra_enhance::ffmpeg::{self, Tools};
 use chitra_enhance::finish::Finish;
 use chitra_enhance::flashvsr::{self, Colours, FlashVsr};
+use chitra_enhance::seedvr2::{self, SeedVr2};
 use chitra_enhance::video::{
     self, Codec, Deinterlace, Deinterlacer, Denoise, Encoder, Options, Stopped,
 };
-use chitra_enhance::{analyze, disc, options};
+use chitra_enhance::{analyze, disc, job, options};
 
 /// Accepts an empty path (meaning "not given"), which clap's own parser refuses.
 fn any_path(s: &str) -> Result<PathBuf, std::convert::Infallible> {
@@ -90,7 +91,7 @@ struct Args {
     /// About 40 suits typical camcorder tape; higher also softens detail.
     #[arg(long, default_value_t = 0)]
     dehalo: u32,
-    /// Brighten dark footage before enlarging: lifts shadows and middle tones,
+    /// Brighten dark footage or a dark photo: lifts shadows and middle tones,
     /// 0..100, without moving black or blowing out white. About 20-40 suits
     /// dim indoor tape. --analyze suggests a value for dark videos.
     #[arg(long, default_value_t = 0)]
@@ -132,6 +133,8 @@ struct Args {
     /// Or the word `flashvsr`, for video only: it draws new, sharp detail that was
     /// not in the original, faces included, and is very slow. It is an optional
     /// extra to install (see the README).
+    /// Or the word `seedvr2`, for photos only: natural new detail, and slow without
+    /// an NVIDIA card. Install it with `chitra-enhance models get seedvr2`.
     #[arg(long)]
     model: Option<PathBuf>,
     /// FlashVSR only: whose colours the result has.
@@ -140,6 +143,9 @@ struct Args {
     /// The folder FlashVSR is in, if it is not the usual one.
     #[arg(long, value_name = "FOLDER")]
     flashvsr_folder: Option<PathBuf>,
+    /// Where SeedVR2 is installed, if not in the usual folder.
+    #[arg(long, value_name = "FOLDER")]
+    seedvr2_folder: Option<PathBuf>,
     /// A five-frame video denoising ONNX model (FastDVDnet; see
     /// scripts/export_fastdvdnet.py). It looks at neighbouring frames, so it
     /// removes camcorder noise far better than the single-frame `--denoise`
@@ -310,11 +316,19 @@ fn models_command(args: &[String]) -> Result<()> {
                     println!("  {}", p.display());
                 }
             }
+            let extra = seedvr2::usual_folder().is_some_and(|f| seedvr2::is_installed(&f));
+            println!(
+                "\nOptional, for photos: seedvr2 ({})",
+                if extra { "installed" } else { "not installed" }
+            );
             println!("\nFetch with: chitra-enhance models get [all | part of a name]");
             println!(
                 "Add your own: chitra-enhance models add <file.onnx>  (remove: models remove <name>)"
             );
             Ok(())
+        }
+        Some("get") if args.get(1).is_some_and(|n| n == seedvr2::NAME) => {
+            seedvr2::install(args.iter().any(|a| a == "--progress"))
         }
         Some("get") => {
             for m in models::select(&args[1..])? {
@@ -366,6 +380,9 @@ fn models_command(args: &[String]) -> Result<()> {
         }
         Some("remove") => {
             let name = args.get(1).context("usage: models remove <name>")?;
+            if name == seedvr2::NAME {
+                return seedvr2::remove();
+            }
             let p = models::remove_custom(&dir, name)?;
             println!("Removed {}", p.display());
             Ok(())
@@ -419,7 +436,7 @@ fn real_main() -> Result<()> {
     }
     need_output(&a)?;
     if let Some(at) = a.still {
-        if !a.input.is_file() || is_photo(&a.input) {
+        if !a.input.is_file() || job::is_photo(&a.input) {
             bail!("--still takes a frame from one video or a DVD");
         }
         let tools = Tools::locate(a.ffmpeg.as_deref())?;
@@ -478,7 +495,6 @@ fn still(
 
 /// Which of the downloaded models could be suggested.
 fn installed_models() -> (Option<PathBuf>, Option<PathBuf>) {
-    use chitra_enhance::job;
     let Some(dir) = job::models_dir() else {
         return (None, None);
     };
@@ -491,7 +507,7 @@ fn installed_models() -> (Option<PathBuf>, Option<PathBuf>) {
 }
 
 fn analyze_file(a: &Args) -> Result<()> {
-    if !a.input.is_file() || is_photo(&a.input) {
+    if !a.input.is_file() || job::is_photo(&a.input) {
         bail!("--analyze looks at one video or a DVD");
     }
     let tools = Tools::locate(a.ffmpeg.as_deref())?;
@@ -510,7 +526,6 @@ fn show_analysis(
     info: &ffmpeg::VideoInfo,
     samples: &[(PathBuf, f64)],
 ) -> Result<()> {
-    use chitra_enhance::job;
     let (upscaler, denoiser) = installed_models();
     let have = analyze::Available {
         upscaler: upscaler.is_some(),
@@ -588,7 +603,7 @@ fn sample_secs(a: &Args) -> f64 {
 }
 
 fn options_file(a: &Args) -> Result<()> {
-    if !a.input.is_file() || is_photo(&a.input) {
+    if !a.input.is_file() || job::is_photo(&a.input) {
         bail!("--options looks at one video or a DVD");
     }
     let tools = Tools::locate(a.ffmpeg.as_deref())?;
@@ -610,7 +625,6 @@ fn try_options(
     samples: &[(PathBuf, f64)],
     source: &std::path::Path,
 ) -> Result<()> {
-    use chitra_enhance::job;
     let (found_up, found_den) = installed_models();
     // Models the user named take the place of the downloaded ones.
     let upscaler = a.model.clone().or(found_up);
@@ -960,7 +974,6 @@ fn disc_title(
 /// A file whose result already exists is skipped, so an interrupted batch picks
 /// up where it stopped (and an interrupted video resumes inside its own work folder).
 fn batch(a: Args) -> Result<()> {
-    use chitra_enhance::job;
     if a.preview.is_some() || a.measure_noise || a.options || a.part.is_some() {
         bail!("--preview, --options, --part and --measure-noise work on one file at a time");
     }
@@ -1051,7 +1064,7 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
         bail!("--grain must be 0 to 30");
     }
     video::REPORT_PROGRESS.store(a.progress, Ordering::Relaxed);
-    if is_photo(&a.input) {
+    if job::is_photo(&a.input) {
         return photo_mode(&a).map(|()| None);
     }
     if a.part.is_some() {
@@ -1209,15 +1222,6 @@ fn run_one(mut a: Args) -> Result<Option<video::Preview>> {
     Ok(None)
 }
 
-fn is_photo(p: &std::path::Path) -> bool {
-    matches!(
-        p.extension()
-            .map(|e| e.to_string_lossy().to_ascii_lowercase())
-            .as_deref(),
-        Some("jpg" | "jpeg" | "png" | "webp" | "bmp" | "gif" | "tif" | "tiff")
-    )
-}
-
 /// What enlarges the picture: the model with the adjustments asked for, or a
 /// plain resize.
 fn make_engine(a: &Args, model: Option<&std::path::Path>, photo: bool) -> Result<Box<dyn Engine>> {
@@ -1238,6 +1242,16 @@ fn make_engine(a: &Args, model: Option<&std::path::Path>, photo: bool) -> Result
             a.flashvsr_colours,
             finish,
         )?));
+    }
+    if model.as_os_str() == seedvr2::NAME {
+        if !photo {
+            bail!("SeedVR2 is for photos only here; choose another --model for video");
+        }
+        let engine = SeedVr2::new(a.seedvr2_folder.clone(), a.scale.unwrap_or(2))?;
+        return Ok(chitra_enhance::finish::Finished::wrap(
+            Box::new(engine),
+            finish,
+        ));
     }
     #[cfg(feature = "onnx")]
     {
@@ -1295,6 +1309,7 @@ fn photo_mode(a: &Args) -> Result<()> {
         jxl_distance: a.jxl_distance,
         force: a.force,
         part: a.part.map(|Part(p)| p),
+        brighten: a.brighten,
     };
     if a.dry_run {
         photo::check_paths(&o.input, &o.output, o.force)?;

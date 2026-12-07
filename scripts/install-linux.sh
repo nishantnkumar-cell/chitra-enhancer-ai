@@ -21,7 +21,7 @@ Exec="$BIN/chitra-enhance-gui" %f
 Icon=video-x-generic
 Terminal=false
 Categories=AudioVideo;Video;
-MimeType=video/mp4;video/x-msvideo;video/x-matroska;video/mpeg;video/dv;video/quicktime;application/x-cd-image;image/jpeg;image/png;
+MimeType=video/mp4;video/x-msvideo;video/x-matroska;video/mpeg;video/dv;video/quicktime;application/x-cd-image;image/jpeg;image/png;image/jxl;
 DESKTOP
 echo "Installed to $BIN. Next:"
 echo "  $BIN/chitra-enhance models get all     (the AI models)"
