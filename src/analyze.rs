@@ -712,6 +712,7 @@ mod tests {
             interlaced,
             sar: (1, 1),
             has_audio: true,
+            lead: 0.0,
             frames: None,
         }
     }

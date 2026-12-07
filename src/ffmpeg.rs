@@ -65,6 +65,9 @@ pub struct VideoInfo {
     /// Pixel shape (DV is not square: 720x480 is shown at 4:3 or 16:9).
     pub sar: (u32, u32),
     pub has_audio: bool,
+    /// Seconds from the start of the file to its first picture: on discs and
+    /// captures the sound often starts first. Counted in `duration`.
+    pub lead: f64,
     pub frames: Option<u64>,
 }
 
@@ -94,6 +97,7 @@ fn ratio(s: &str) -> Option<(u32, u32)> {
 /// they are bounded here, before anything is allocated from them.
 pub const MAX_SIDE: u32 = 16_384;
 pub const MAX_PIXELS: u64 = 70_000_000;
+pub const MAX_LEAD: f64 = 60.0;
 pub const MAX_SECONDS: f64 = 7.0 * 86_400.0;
 
 fn checked(info: VideoInfo) -> Result<VideoInfo> {
@@ -148,7 +152,18 @@ pub fn parse_probe(json: &str) -> Result<VideoInfo> {
         .filter(|&(n, d)| n > 0 && d > 0)
         .context("no frame rate")?;
     let num = |x: &Value| x.as_str().and_then(|s| s.parse::<f64>().ok());
+    let lead = match (num(&video["start_time"]), num(&v["format"]["start_time"])) {
+        (Some(picture), Some(file)) => picture - file,
+        _ => 0.0,
+    };
+    // Anything else is a broken time stamp rather than a late picture.
+    let lead = if (0.0..=MAX_LEAD).contains(&lead) {
+        lead
+    } else {
+        0.0
+    };
     let duration = num(&video["duration"])
+        .map(|d| d + lead)
         .or_else(|| num(&v["format"]["duration"]))
         .context("no duration")?;
     let interlaced = matches!(
@@ -168,6 +183,7 @@ pub fn parse_probe(json: &str) -> Result<VideoInfo> {
         duration,
         interlaced,
         sar,
+        lead,
         has_audio: streams.iter().any(|s| s["codec_type"] == "audio"),
         frames: video["nb_frames"].as_str().and_then(|s| s.parse().ok()),
     })
@@ -393,6 +409,24 @@ mod tests {
         // 720 x 8/9 = 640: the picture is 4:3 once the pixels are square.
         assert_eq!(v.square_size(), (640, 480));
         assert!((v.fps() - 29.97).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_picture_that_starts_after_the_sound_counts_from_the_start_of_the_file() {
+        let json = |picture: &str| {
+            format!(
+                r#"{{"streams":[{{"codec_type":"audio","start_time":"0.500000"}},
+                {{"codec_type":"video","width":720,"height":576,"avg_frame_rate":"25/1",
+                "start_time":"{picture}","duration":"30.040000"}}],
+                "format":{{"start_time":"0.500000","duration":"30.480000"}}}}"#
+            )
+        };
+        let late = parse_probe(&json("0.940000")).unwrap();
+        assert!((late.lead - 0.44).abs() < 1e-9 && (late.duration - 30.48).abs() < 1e-9);
+        for broken in ["0.1", "95443.7", "nan"] {
+            let v = parse_probe(&json(broken)).unwrap();
+            assert_eq!((v.lead, v.duration), (0.0, 30.04), "{broken}");
+        }
     }
 
     #[test]

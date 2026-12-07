@@ -700,6 +700,17 @@ fn run_chunk(
     let s = engine.scale();
     let (ow, oh) = (w * s, h * s);
     let (fn_, fd) = o.out_fps(info);
+    // The sound is copied from the start of the file, so the pictures must start
+    // there too: until the first one is due, it is repeated.
+    let mut filters = o.decode_filters(info);
+    if start == 0.0 && !matches!(span, Span::Seconds(_)) {
+        let missing = (info.lead * f64::from(fn_) / f64::from(fd)).round() as u64;
+        if missing > 0 {
+            // Time stamps start at 0 again first: whether ffmpeg fills such a gap
+            // itself differs between files and versions.
+            filters += &format!(",setpts=PTS-STARTPTS,tpad=start={missing}:start_mode=clone");
+        }
+    }
     let mut dec = Command::new(&o.tools.ffmpeg)
         .args(["-v", "error", "-nostdin", "-ss", &format!("{start:.6}")])
         .args(match span {
@@ -708,7 +719,7 @@ fn run_chunk(
         })
         .arg("-i")
         .arg(&o.input)
-        .args(["-an", "-sn", "-vf", &o.decode_filters(info)])
+        .args(["-an", "-sn", "-vf", &filters])
         // Frames at exactly the rate the encoder is told: ffmpeg would
         // otherwise pick the stream's nominal rate, and a variable-rate source
         // (phones, screen recordings) would come out at another length than
@@ -1242,6 +1253,7 @@ mod tests {
             interlaced: true,
             sar: (8, 9),
             has_audio: true,
+            lead: 0.0,
             frames: None,
         }
     }
