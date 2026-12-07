@@ -64,7 +64,7 @@ if (Get-Service $name -ErrorAction SilentlyContinue) {
 New-Item -ItemType Directory -Force $target, $state, "$state\models", "$state\jobs" | Out-Null
 Copy-Item (Join-Path $Program "chitra-enhance.exe"), (Join-Path $Program "ffmpeg.exe"), (Join-Path $Program "ffprobe.exe") $target -Force
 Copy-Item (Join-Path $Program "*.dll") $target -Force
-foreach ($extra in "LICENSE", "THIRD_PARTY_LICENCES.txt", "MODEL_LICENCES.md", "USER_GUIDE.md") {
+foreach ($extra in "LICENSE", "THIRD_PARTY_LICENCES.txt", "MODEL_LICENCES.md", "APACHE-2.0.txt", "USER_GUIDE.md") {
   if (Test-Path (Join-Path $Program $extra)) { Copy-Item (Join-Path $Program $extra) $target -Force }
 }
 Copy-Item (Join-Path $Models "*.onnx") "$state\models" -Force

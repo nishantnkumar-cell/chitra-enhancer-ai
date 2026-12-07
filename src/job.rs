@@ -549,18 +549,19 @@ pub fn models_dir() -> Option<PathBuf> {
     Some(base.join("chitra-enhance").join("models"))
 }
 
-/// The first `.onnx` in `dir` whose name starts with `prefix`, preferring FP16
-/// on a GPU and FP32 on the CPU.
-/// The built-in upscaler: 4x Nomos8k SPAN (weak), which keeps faces natural on
-/// tape and DVD footage at the speed of Real-ESRGAN compact.
-pub const UPSCALER: &str = "4xNomos8k_span_otf_weak";
+/// The usual upscaler: Natural (4x NERVE OTF fidelity), for pictures and video.
+pub const UPSCALER: &str = "4x_NERVE_OTF_fidelity";
 
-/// The downloaded upscaler to use when none is named: the built-in one, or
-/// Real-ESRGAN compact from an earlier version.
+/// The downloaded upscaler to use when none is named: the usual one, else one
+/// that an earlier version downloaded.
 pub fn find_upscaler(dir: &Path, prefer_fp16: bool) -> Option<PathBuf> {
-    find_model(dir, UPSCALER, prefer_fp16).or_else(|| find_model(dir, "realesr", prefer_fp16))
+    [UPSCALER, "4xNomos8k_span_otf_weak", "realesr"]
+        .iter()
+        .find_map(|m| find_model(dir, m, prefer_fp16))
 }
 
+/// The first `.onnx` in `dir` whose name starts with `prefix`, preferring FP16
+/// on a GPU and FP32 on the CPU.
 pub fn find_model(dir: &Path, prefix: &str, prefer_fp16: bool) -> Option<PathBuf> {
     let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
         .ok()?
@@ -987,21 +988,16 @@ mod tests {
         assert!(pick(true).ends_with("fastdvdnet_fp16.onnx"));
         assert!(pick(false).ends_with("fastdvdnet_fp32.onnx"));
         assert!(find_model(d.path(), "nothing", true).is_none());
-        // The built-in upscaler is preferred; Real-ESRGAN from an earlier
-        // version is still found.
+        // The usual upscaler is preferred; those from earlier versions are
+        // still found.
         assert!(find_upscaler(d.path(), true).is_none());
-        std::fs::write(d.path().join("realesr-general-x4v3_fp16.onnx"), b"x").unwrap();
-        assert!(
-            find_upscaler(d.path(), true)
-                .unwrap()
-                .ends_with("realesr-general-x4v3_fp16.onnx")
-        );
-        std::fs::write(d.path().join(format!("{UPSCALER}_fp16_opset17.onnx")), b"x").unwrap();
-        assert!(
-            find_upscaler(d.path(), true)
-                .unwrap()
-                .to_string_lossy()
-                .contains(UPSCALER)
-        );
+        for n in [
+            "realesr-general-x4v3_fp16.onnx",
+            "4xNomos8k_span_otf_weak_fp16_opset17.onnx",
+            "4x_NERVE_OTF_fidelity_fp16.onnx",
+        ] {
+            std::fs::write(d.path().join(n), b"x").unwrap();
+            assert!(find_upscaler(d.path(), true).unwrap().ends_with(n));
+        }
     }
 }

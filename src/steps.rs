@@ -46,7 +46,9 @@ pub fn model_name(p: &Path) -> (String, &'static str) {
         .to_string_lossy()
         .into_owned();
     let low = stem.to_ascii_lowercase();
-    if low.contains("nomos8k_span") {
+    if low.contains("nerve_otf_fidelity") {
+        ("Natural".into(), "Faithful and clean")
+    } else if low.contains("nomos8k_span") {
         ("Nomos SPAN".into(), "Gentle and fast")
     } else if low.contains("realesr-general") {
         ("Real-ESRGAN".into(), "Smoother, hides more noise")

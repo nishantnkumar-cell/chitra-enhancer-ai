@@ -220,24 +220,29 @@ Transparency is not kept.
 
 ## Getting the models
 
-`chitra-enhance models list` shows the models (two AI upscalers and the five-frame
-denoiser, FP16 for GPUs and FP32 for CPUs, about 25 MB in all);
+`chitra-enhance models list` shows the models (three AI upscalers and the five-frame
+denoiser, FP16 for GPUs and FP32 for CPUs, about 35 MB in all);
 `chitra-enhance models get all` downloads them into the models folder
 (`~/.local/share/chitra-enhance/models`, `%LOCALAPPDATA%\chitra-enhance\models`
 on Windows). Each file is checked against a SHA-256 built into the program and
 deleted if it does not match; nothing downloads unless you ask. The window has a
 **Download models** button.
 
-The default upscaler is **4x Nomos8k SPAN (weak)** by Helaman (CC BY 4.0, the
-author's own ONNX files, unchanged). On camcorder and DVD footage it keeps faces
-and skin natural where Real-ESRGAN's "compact" model looks waxy, at much the
-same speed (a 30 s PAL clip took 43 s against 40 s on an RTX 4070 Ti). Real-ESRGAN
-compact (BSD-3-Clause) is still offered (`--model realesr-general-x4v3_fp16.onnx`)
-and is used if it is the only upscaler downloaded. FastDVDnet is MIT. The licences
-are in `docs/MODEL_LICENCES.md`; `scripts/export_*.py` rebuild the Real-ESRGAN and
-FastDVDnet files from the original weights if you prefer to verify them yourself. On a CPU the FP32 file is faster;
-on a GPU use FP16. A 4x model can give a 2x result (`--scale 2`), usually sharper
-than a native 2x model.
+The default upscaler, for pictures and video, is **Natural**: 4x NERVE OTF fidelity
+by Philip Hofmann (Apache-2.0). Compared by eye on photos and DVD frames it kept skin
+natural and sharpened without adding streaks. On an RTX 4070 Ti, 300 standard-definition
+frames enlarged 2x took 10.1 s against 8.8 s with Real-ESRGAN compact.
+
+Two more are offered, and are used if Natural has not been downloaded: **4x Nomos8k
+SPAN (weak)** by Helaman (CC BY 4.0, the author's own ONNX files, unchanged), which is
+softer and slightly darkens the picture, and **Real-ESRGAN compact** (BSD-3-Clause),
+which hides more noise but can look waxy. Choose one with
+`--model realesr-general-x4v3_fp16.onnx`. FastDVDnet is MIT.
+
+The licences are in `docs/MODEL_LICENCES.md`. `scripts/export_*.py` rebuild the Natural,
+Real-ESRGAN and FastDVDnet files from the original weights if you prefer to verify them
+yourself. On a CPU the FP32 file is faster; on a GPU use FP16. A 4x model can give a 2x
+result (`--scale 2`), usually sharper than a native 2x model.
 
 ### Your own models
 
