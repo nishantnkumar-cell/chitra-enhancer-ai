@@ -22,16 +22,28 @@ pub struct Model {
 
 pub const MODELS: &[Model] = &[
     Model {
+        file: "4x_NERVE_OTF_fidelity_fp16.onnx",
+        sha256: "06a8b6d6e5ff983e18485117f40ea3dcaae477670762a4a80ae122e31aae79b6",
+        bytes: 3_628_425,
+        what: "upscaler 4x (Natural, the default), for GPUs",
+    },
+    Model {
+        file: "4x_NERVE_OTF_fidelity_fp32.onnx",
+        sha256: "7ddcc2892dba9d719649461a66b5d33cc1e299472d52b998f9bf18754bd7dcdc",
+        bytes: 7_228_092,
+        what: "upscaler 4x (Natural, the default), for the CPU",
+    },
+    Model {
         file: "4xNomos8k_span_otf_weak_fp16_opset17.onnx",
         sha256: "201e588dbca50e008b12725721850c2cd22766f06d81a8379cf58c42eeeb41f1",
         bytes: 866_325,
-        what: "upscaler 4x (Nomos8k SPAN, the default), for GPUs",
+        what: "upscaler 4x (Nomos8k SPAN, soft), for GPUs",
     },
     Model {
         file: "4xNomos8k_span_otf_weak_fp32_opset17.onnx",
         sha256: "3d79593701ff123471d65e777f3509df13e69acc5f694bb3243477e513caa71c",
         bytes: 1_718_947,
-        what: "upscaler 4x (Nomos8k SPAN, the default), for the CPU",
+        what: "upscaler 4x (Nomos8k SPAN, soft), for the CPU",
     },
     Model {
         file: "realesr-general-x4v3_fp16.onnx",
@@ -368,8 +380,9 @@ mod tests {
         let one = select(&["fastdvdnet_fp16".into()]).unwrap();
         assert_eq!(one.len(), 1);
         assert!(select(&["nope".into()]).is_err());
-        // Any case: the built-in upscaler's file name starts "4xNomos8k".
+        // Any case: this upscaler's file name starts "4xNomos8k".
         assert_eq!(select(&["nomos8k".into()]).unwrap().len(), 2);
+        assert_eq!(select(&["nerve".into()]).unwrap().len(), 2);
     }
 
     #[test]
