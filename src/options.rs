@@ -89,6 +89,7 @@ pub fn choices(base: &Suggestion, noise: f32, have: Available) -> [Choice; 3] {
                 denoise: if five { "off" } else { filter }.into(),
                 sigma: five.then_some(sigma),
                 grain,
+                smooth: if ai { base.smooth } else { 0 },
                 ..base.clone()
             },
         }
@@ -186,6 +187,7 @@ mod tests {
             colour_align: Some((2, 3)),
             dehalo: 40,
             brighten: 0,
+            smooth: 50,
         }
     }
 

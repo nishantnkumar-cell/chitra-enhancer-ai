@@ -91,6 +91,16 @@ sharpening, on the brightness only and before grain is added (so neither colour
 noise nor grain is sharpened). About 20 suits a soft AI upscale such as
 Real-ESRGAN; much higher also sharpens leftover tape noise. Off by default.
 
+### Smoothing over time
+
+`--smooth 0..100` calms the shimmer that an AI model leaves because it draws fine
+detail slightly differently in each frame. Each small block is averaged with the same
+block in up to two frames before and after, followed along its movement; a block that
+cannot be found again is left alone. About 50 suits tape footage, and `--analyze`
+suggests it with an AI upscaler. It runs on the processor at the same time as the AI
+step: on a PC with an RTX 4070 Ti, a 30 s PAL clip took as long with it as without.
+Off by default.
+
 ## DVDs
 
 `-i` also takes a DVD: an `.iso` image, a drive, or a folder holding `VIDEO_TS`.

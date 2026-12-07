@@ -167,6 +167,9 @@ pub fn summary(step: Step, s: &Settings, picture: bool) -> String {
         }
         Step::Finish => {
             let mut v = Vec::new();
+            if s.smooth > 0 {
+                v.push(format!("Smooth over time {}", s.smooth));
+            }
             if s.sharpen > 0 {
                 v.push(format!("Sharpen {}", s.sharpen));
             }

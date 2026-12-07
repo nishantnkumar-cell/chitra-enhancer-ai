@@ -226,6 +226,7 @@ fn a_temporal_stage_keeps_every_frame_of_every_chunk() {
         dehalo: 0,
         brighten: 0,
         sharpen: 0,
+        smooth: 0,
     };
     let mut engine = Lanczos::new(1);
     let mut temporal = Identity;
@@ -637,6 +638,8 @@ fn black_edges_can_be_cut_and_a_preview_estimates_the_whole_job() {
             "30",
             "--sharpen",
             "20",
+            "--smooth",
+            "50",
         ],
     );
     assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
@@ -652,6 +655,7 @@ fn black_edges_can_be_cut_and_a_preview_estimates_the_whole_job() {
         ["--dehalo", "101"],
         ["--brighten", "101"],
         ["--sharpen", "101"],
+        ["--smooth", "101"],
     ] {
         let r = run(&d.path().join("bad.mp4"), &bad);
         assert!(!r.status.success(), "{bad:?}");

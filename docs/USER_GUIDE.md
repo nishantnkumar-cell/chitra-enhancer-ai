@@ -120,6 +120,7 @@ chitra-enhance -i wedding.iso -o wedding/ --title all   # every title, into a fo
 | AI strength | `--ai-strength 0-100` | Below 100 a plain enlargement is mixed in, for a result closer to the original. |
 | Sharpen during AI | `--ai-sharpen 0-100` | Makes edges steeper without bright outlines. Costs almost no time on a graphics card. |
 | Sharpen | `--sharpen 0-100` | The same idea after the AI step. Use one of the two. |
+| Smooth over time | `--smooth 0-100` | Calms shimmer in fine detail after the AI step. About 50; lower it if moving things look soft. |
 | Film grain | `--grain 0-30` | A little (about 3) stops cleaned video looking plastic. |
 | Cut black edges | `--crop L:R:T:B` | Removes the black strips at the sides. |
 | Soften edge outlines | `--dehalo 0-100` | For bright rims around dark objects. About 40; higher turns soft. |

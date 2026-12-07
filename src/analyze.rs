@@ -362,6 +362,10 @@ pub struct Available {
     pub denoiser: bool,
 }
 
+/// The smoothing suggested with an AI upscaler. On tape footage this steadied fine
+/// detail without smearing movement.
+const SMOOTH: u32 = 50;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Suggestion {
     pub deinterlace: bool,
@@ -384,6 +388,9 @@ pub struct Suggestion {
     /// Shadow lift for dark footage, 0 = not needed.
     #[serde(default)]
     pub brighten: u32,
+    /// Smoothing over time after the AI step, 0 = not needed.
+    #[serde(default)]
+    pub smooth: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -450,7 +457,7 @@ pub fn recommend(info: &VideoInfo, measures: &[Measure], have: Available) -> Rep
     reasons.push(if scale == 1 {
         "Already high definition: keep the size.".into()
     } else if ai_upscaler {
-        format!("Standard definition ({}x{}): enlarge 2x with the AI upscaler, which draws crisper edges.", info.width, info.height)
+        format!("Standard definition ({}x{}): enlarge 2x with the AI upscaler, which draws crisper edges, and smooth over time ({SMOOTH}) so fine detail does not shimmer.", info.width, info.height)
     } else {
         "Standard definition: enlarge 2x (fetch the AI upscaler with `models get nerve` for crisper edges).".into()
     });
@@ -561,6 +568,7 @@ pub fn recommend(info: &VideoInfo, measures: &[Measure], have: Available) -> Rep
             colour_align,
             dehalo,
             brighten,
+            smooth: if ai_upscaler { SMOOTH } else { 0 },
         },
         reasons,
         notes,

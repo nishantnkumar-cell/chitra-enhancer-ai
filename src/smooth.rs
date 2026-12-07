@@ -43,7 +43,11 @@ impl Gray {
         for (y, row) in px.chunks_exact_mut(w).enumerate() {
             let a = &self.px[2 * y * self.w..][..2 * w];
             let b = &self.px[(2 * y + 1) * self.w..][..2 * w];
-            for ((o, a), b) in row.iter_mut().zip(a.chunks_exact(2)).zip(b.chunks_exact(2)) {
+            for ((o, a), b) in row
+                .iter_mut()
+                .zip(a.as_chunks::<2>().0)
+                .zip(b.as_chunks::<2>().0)
+            {
                 *o = ((a[0] as u16 + a[1] as u16 + b[0] as u16 + b[1] as u16 + 2) / 4) as u8;
             }
         }
@@ -238,7 +242,7 @@ impl Smoother {
             w,
             h,
             scale,
-            limit: strength as f32 / 16.0,
+            limit: strength as f32 / 8.0,
             frames: VecDeque::new(),
             next: 0,
         }
@@ -349,8 +353,12 @@ impl Smoother {
                                         *m += *p as u16 * part;
                                     }
                                 }
-                                for ((s, m), r) in
-                                    sums.chunks_exact_mut(3).zip(mix.chunks_exact(3)).zip(&rise)
+                                for ((s, m), r) in sums
+                                    .as_chunks_mut::<3>()
+                                    .0
+                                    .iter_mut()
+                                    .zip(mix.as_chunks::<3>().0)
+                                    .zip(&rise)
                                 {
                                     let w = wy * if left { full - r } else { *r };
                                     s[0] += m[0] as u32 * w;
