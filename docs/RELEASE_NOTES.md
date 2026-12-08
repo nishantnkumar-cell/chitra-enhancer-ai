@@ -1,6 +1,6 @@
 # Release notes
 
-## 0.1.0: first release
+## 0.2.0: first release
 
 Restores old camcorder, tape and DVD footage, and photos, on your own computer.
 Nothing is uploaded.
@@ -12,7 +12,15 @@ Nothing is uploaded.
   side, with the time each would take.
 - Suggested settings from samples of your footage; previews with a time estimate.
 - Stop and carry on later; whole folders; photos to 16-bit JPEG XL or PNG.
-- A window and a command line.
+- **Natural** is the AI upscaler used unless you choose another. AI strength and
+  sharpening set how much of it you see, and brightening lifts dark pictures.
+- Smoothing over time that follows movement, for noisy tapes.
+- Photos have one simple screen, and a result can be opened and enhanced again.
+- A window, light or dark, and a command line.
+- Encodes on an NVIDIA graphics card when it can.
+- Optional extras, installed separately: **QTGMC** (better deinterlacing),
+  **FlashVSR** (sharp video that invents detail, faces included) and **SeedVR2**
+  (the most natural detail for photos, also invented). See `README.md`.
 - Send pictures and short clips from your other devices over Tailscale; on
   Windows it can run as a service.
 - Sound stays in step with the picture: chunks hold whole frames (NTSC video
@@ -28,7 +36,8 @@ Nothing is uploaded.
 
 ### What has been tested
 
-- On Linux by hand, on the processor only.
+- On Linux by hand, on the processor only. SeedVR2 took 3 min 35 s to double a
+  480 x 320 photo there.
 - On Windows 11 from the command line with an NVIDIA RTX 4070 Ti, standard
   definition, both AI models: about 23 frames per second with DirectML, about 28
   with NVIDIA's TensorRT RTX plugin (an optional extra; see the guide).
