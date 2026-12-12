@@ -1,5 +1,12 @@
 # Release notes
 
+## 0.2.1: updated libraries
+
+No new features. The window library (eframe 0.38) and several smaller
+libraries (ureq, sha2, ctrlc) are brought up to date, and the window code is
+adjusted for eframe's renamed functions. Nothing should look or behave
+differently.
+
 ## 0.2.0: first release
 
 Restores old camcorder, tape and DVD footage, and photos, on your own computer.
