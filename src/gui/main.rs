@@ -1031,8 +1031,8 @@ impl App {
         }
         let close = ctx.clone();
         ctx.request_screenshot(move |img: std::sync::Arc<egui::ColorImage>| {
-            let (w, h) = (img.size[0] as u32, img.size[1] as u32);
-            let bytes: Vec<u8> = img.pixels.iter().flat_map(|p| p.to_array()).collect();
+            let (w, h) = (img.resolution()[0] as u32, img.resolution()[1] as u32);
+            let bytes: Vec<u8> = img.pixels().iter().flat_map(|p| p.to_array()).collect();
             if let Err(e) = image::save_buffer(&path, &bytes, w, h, image::ColorType::Rgba8) {
                 eprintln!("could not save the picture: {e}");
             }

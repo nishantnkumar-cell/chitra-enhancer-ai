@@ -117,7 +117,7 @@ pub fn show(
     let (stage, r) = ui.allocate_exact_size(size, Sense::click_and_drag());
     let paint = ui.painter().with_clip_rect(stage);
     paint.rect_filled(stage, 12, p.stage);
-    let full = after.unwrap_or(before).size_vec2();
+    let full = after.unwrap_or(before).resolution_vec2();
     let scale = match v.zoom {
         None => (stage.width() / full.x).min(stage.height() / full.y),
         Some(z) => z / ui.ctx().pixels_per_point(),

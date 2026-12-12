@@ -650,8 +650,8 @@ impl App {
         let size = self.sc.still.as_ref().map(|t| {
             let [l, r, t_, b] = self.sc.s.crop.unwrap_or_default();
             (
-                (t.size()[0] as u32).saturating_sub(l + r),
-                (t.size()[1] as u32).saturating_sub(t_ + b),
+                (t.resolution()[0] as u32).saturating_sub(l + r),
+                (t.resolution()[1] as u32).saturating_sub(t_ + b),
             )
         });
         self.enlarge(ui, size, "about ");
@@ -1673,7 +1673,7 @@ fn offer_list(
             "One frame: original (top left), 1 (top right), 2 and 3 (below)",
         );
         let width = ui.available_width();
-        let ratio = tex.size()[1] as f32 / tex.size()[0] as f32;
+        let ratio = tex.resolution()[1] as f32 / tex.resolution()[0] as f32;
         ui.image((tex.id(), vec2(width, width * ratio)));
     }
     chosen
